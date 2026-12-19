@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ScanLine, ShieldCheck, Languages, ArrowLeft, MailCheck } from 'lucide-react'
 import { useAuth } from '../store/auth.ts'
-import { useT, useUi } from '../store/ui.ts'
+import { useT, useUi, uiNum } from '../store/ui.ts'
 import { Button, Field, Input } from '../components/ui.tsx'
 import { api, errorText } from '../lib/api.ts'
 
@@ -18,10 +18,10 @@ export function LoginPage({ setup, admin = false }: { setup: boolean; admin?: bo
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [done, setDone] = useState('')
-  const [signup, setSignup] = useState<{ open: boolean; mail: boolean } | null>(null)
+  const [signup, setSignup] = useState<{ open: boolean; mail: boolean; free?: { aiPerDay: number; imagesPerDay: number; papers: number } } | null>(null)
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF((s) => ({ ...s, [k]: e.target.value }))
 
-  useEffect(() => { if (!admin && !setup) api<{ open: boolean; mail: boolean }>('/signup').then(setSignup, () => {}) }, [admin, setup])
+  useEffect(() => { if (!admin && !setup) api<NonNullable<typeof signup>>('/signup').then(setSignup, () => {}) }, [admin, setup])
   const go = (m: Mode) => { setMode(m); setErr(''); setDone('') }
 
   const submit = async (e: React.FormEvent) => {
@@ -72,7 +72,7 @@ export function LoginPage({ setup, admin = false }: { setup: boolean; admin?: bo
           <div>
             <h2 className="text-lg font-semibold">{title}</h2>
             {setup && <p className="mt-1 text-sm text-slate-500">{t('অ্যাডমিন অ্যাকাউন্ট তৈরি করুন। পরে অ্যাডমিন প্যানেল থেকে শিক্ষকদের যোগ করতে পারবেন।', 'Create the admin account. You can add teachers later from the admin panel.')}</p>}
-            {mode === 'signup' && <p className="mt-1 text-sm text-slate-500">{t('ফ্রি অ্যাকাউন্টে দিনে ৩ বার AI ব্যবহার করা যায়। আনলিমিটেড ব্যবহারের জন্য পরে সাবস্ক্রিপশন নিতে পারবেন।', 'A free account can use AI 3 times a day. You can subscribe later for unlimited use.')}</p>}
+            {mode === 'signup' && <p className="mt-1 text-sm text-slate-500">{(() => { const f = signup?.free ?? { aiPerDay: 3, imagesPerDay: 5, papers: 1 }; return t(`ফ্রি অ্যাকাউন্টে দিনে ${uiNum(f.aiPerDay)} বার AI, ${uiNum(f.imagesPerDay)}টি ছবি আর মোট ${uiNum(f.papers)}টি প্রশ্নপত্র। আনলিমিটেড ব্যবহারের জন্য পরে সাবস্ক্রিপশন নিতে পারবেন।`, `A free account gets ${f.aiPerDay} AI uses and ${f.imagesPerDay} pictures a day, and ${f.papers} saved paper(s). Subscribe later for unlimited use.`) })()}</p>}
             {mode === 'forgot' && !done && <p className="mt-1 text-sm text-slate-500">{t('অ্যাকাউন্টের ইমেইল দিন — পাসওয়ার্ড বদলানোর লিংক পাঠানো হবে।', 'Enter your account email — we will send a reset link.')}</p>}
           </div>
 

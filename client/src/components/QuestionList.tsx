@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Plus, Save, Tags, FileText } from 'lucide-react'
 import type { Question } from '../../../shared/types.ts'
 import { QuestionEditor, MetaFields, newQuestion, mergeQuestions } from './QuestionEditor.tsx'
@@ -21,6 +21,19 @@ export function QuestionList({ questions, onChange, aiIds, onSaved, emptyHint }:
   const [bulk, setBulk] = useState<Question['meta']>({ className: '', subject: '', chapter: '', difficulty: '', tags: [] })
   const [saving, setSaving] = useState(false)
   const [improve, setImprove] = useState<Question | null>(null)
+
+  // Questions the teacher makes or changes go to the bank by themselves (shared unless turned off
+  // in the account page): a short pause after the last change, only the ones that changed.
+  const sent = useRef<Map<string, string> | null>(null)
+  if (!sent.current) sent.current = new Map(questions.map((q) => [q.id, JSON.stringify(q)]))
+  useEffect(() => {
+    const id = setTimeout(() => {
+      const changed = questions.filter((q) => (q.stem.trim() || q.items.some((i) => i.text.trim())) && sent.current!.get(q.id) !== JSON.stringify(q))
+      if (!changed.length) return
+      saveToBank(changed, { auto: true }).then(() => { for (const q of changed) sent.current!.set(q.id, JSON.stringify(q)) }, () => {})
+    }, 2500)
+    return () => clearTimeout(id)
+  }, [questions])
 
   const update = (i: number, q: Question) => onChange(questions.map((x, k) => (k === i ? q : x)))
   const move = (i: number, d: -1 | 1) => {

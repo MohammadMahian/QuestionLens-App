@@ -6,7 +6,7 @@ import {
   hashPassword, verifyPassword, createSession, requireUser, findUserForLogin, toUser, endSessions, sessionToken,
   type UserRow,
 } from '../auth.ts'
-import { limitsFor, usedToday, prices, paymentInfo, PLAN_MONTHS } from '../plan.ts'
+import { limitsFor, freeLimits, usedToday, prices, paymentInfo, PLAN_MONTHS } from '../plan.ts'
 import { mailReady, sendMail, resetMail } from '../mail.ts'
 
 export const account = Router()
@@ -34,7 +34,7 @@ function tooMany(key: string, n: number, windowMs: number): boolean {
 }
 
 const signupOpen = () => getSetting('signup_open') !== '0'
-account.get('/signup', (_req, res) => { res.json({ open: signupOpen(), mail: mailReady() }) })
+account.get('/signup', (_req, res) => { res.json({ open: signupOpen(), mail: mailReady(), free: freeLimits() }) })
 
 // ---------- sign up ----------
 account.post('/signup', (req, res) => {

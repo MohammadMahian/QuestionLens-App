@@ -17,11 +17,16 @@ export type AiEvent =
   | { t: 'error'; error: string; message: string }
 export interface AiUsed { id: number; name: string; model: string }
 
+/** The free-plan counter on the Create page refreshes when an AI job ends. */
+let doneTimer: ReturnType<typeof setTimeout> | undefined
+const noteDone = () => { clearTimeout(doneTimer); doneTimer = setTimeout(() => window.dispatchEvent(new Event('ql-ai-done')), 800) }
+
 export async function runAi(body: { task: AiTask; images?: string[]; text?: string; pageText?: string; request?: GenerateRequest; question?: Question; action?: ImproveAction; note?: string; providerId?: number | null; job?: string; pages?: number; jobPages?: number; doc?: DocRequest }, signal?: AbortSignal, onEvent?: (e: AiEvent) => void): Promise<{ result: AiResult; provider: AiUsed }> {
   const res = await fetch(BASE + '/ai/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin', signal })
   if (!res.ok || !res.body) {
     const data = await res.json().catch(() => ({}))
     if (res.status === 401) window.dispatchEvent(new Event('ql-logout'))
+    if (res.status === 429) noteDone()
     throw new ApiError(res.status, data.error ?? 'error', data.message ?? data.error ?? `HTTP ${res.status}`)
   }
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
@@ -35,7 +40,7 @@ export async function runAi(body: { task: AiTask; images?: string[]; text?: stri
       if (!line) continue
       const ev = JSON.parse(line) as AiEvent
       onEvent?.(ev)
-      if (ev.t === 'done') return { result: ev.result, provider: ev.provider }
+      if (ev.t === 'done') { noteDone(); return { result: ev.result, provider: ev.provider } }
       if (ev.t === 'error') throw new ApiError(502, ev.error, ev.message)
     }
     if (done) throw new ApiError(502, 'connection', 'সার্ভারের সাথে সংযোগ কেটে গেছে — আবার চেষ্টা করুন')
