@@ -1,7 +1,7 @@
 // AI endpoints for teachers. Keys never leave the server.
 import { Router } from 'express'
 import { db } from '../db.ts'
-import { checkAiLimits, spendCredits } from '../plan.ts'
+import { checkAiLimits, reserveAi, callsLastHour } from '../plan.ts'
 import { mailReady } from '../mail.ts'
 import { decrypt, requireUser } from '../auth.ts'
 import { callAi, AiError, type AiImage } from '../ai/providers.ts'
@@ -49,10 +49,23 @@ ai.get('/providers', requireUser, (_req, res) => {
   res.json(rows.map((r) => ({ id: r.id, name: r.name, kind: r.kind, model: r.model, vision: !!r.vision, isDefault: !!r.is_default })))
 })
 
+// AI runs going on now, per teacher (a paper runs a few parts at once, each may try two models)
+const runningFor = new Map<number, number>()
+const MAX_RUNNING = 10
+const cut = (v: unknown, max: number) => String(v ?? '').slice(0, max)
+/** The generate/analyze request with every field limited, so no request can ask for a huge answer. */
+function cleanRequest(r: GenerateRequest): GenerateRequest {
+  const n = (v: unknown) => Math.min(40, Math.max(0, Math.floor(Number(v)) || 0))
+  return { className: cut(r?.className, 60), subject: cut(r?.subject, 120), chapter: cut(r?.chapter, 300), type: r?.type,
+    counts: { easy: n(r?.counts?.easy), medium: n(r?.counts?.medium), hard: n(r?.counts?.hard) }, notes: cut(r?.notes, 1500) }
+}
+
 ai.post('/run', requireUser, async (req, res) => {
   const task = req.body?.task as AiTask
   const user = req.user!
   let provider: PRow | undefined
+  let booking: ReturnType<typeof reserveAi> | undefined
+  let counted = false
   const controller = new AbortController()
   res.on('close', () => { if (!res.writableFinished) controller.abort() })
   // Progress is streamed as one JSON object per line (NDJSON), so the teacher sees every step:
@@ -72,12 +85,20 @@ ai.post('/run', requireUser, async (req, res) => {
     let images = isDoc ? [] : toImages(req.body?.images)
     // one teacher action may take several calls (a full paper, split pages): they share a job id
     const job = String(req.body?.job ?? '').slice(0, 40)
-    // pages read offline arrive as text only; the client says how many pages they were
-    const pages = Math.max(images.length, Math.min(50, Number(req.body?.pages) || 0))
+    // pages read offline arrive as text only: count them from the text too, whatever the client says
+    const sentText = task === 'analyze' ? String(req.body?.pageText ?? '') : task === 'extract' && !images.length ? String(req.body?.text ?? '') : ''
+    const pages = Math.max(images.length, Math.min(50, Number(req.body?.pages) || 0), Math.min(50, Math.ceil(sentText.trim().length / 2500)))
+    if (user.role !== 'admin') {
+      if ((runningFor.get(user.id) ?? 0) >= MAX_RUNNING) throw new AiError('limit', 'একসাথে অনেক বেশি AI কাজ চলছে — আগেরগুলো শেষ হতে দিন')
+      const hourCap = user.plan === 'free' ? 60 : 300
+      if (callsLastHour(user.id) >= hourCap) throw new AiError('limit', 'এক ঘণ্টায় অনেক বেশি AI চেষ্টা হয়েছে — কিছুক্ষণ পরে আবার চেষ্টা করুন')
+    }
     // teachers confirm their email before using AI (only once the site can send email)
     if (user.role !== 'admin' && user.email && !user.emailVerified && mailReady())
       throw new AiError('email', 'AI ব্যবহারের আগে ইমেইল যাচাই করুন — অ্যাকাউন্ট পাতায় ইমেইলে আসা ৬ সংখ্যার কোড দিন')
     checkAiLimits(user, job, pages, Math.min(100, Number(req.body?.jobPages) || 0))
+    booking = reserveAi(user, task, job, pages)
+    runningFor.set(user.id, (runningFor.get(user.id) ?? 0) + 1); counted = true
     // Guide pages read offline in the browser (OCR). With this text any model can analyze, even one without vision.
     const pageText = task === 'analyze' ? String(req.body?.pageText ?? '').trim().slice(0, 20000) : ''
     const list = candidates(req.body?.providerId, images.length > 0 && !pageText)
@@ -86,9 +107,9 @@ ai.post('/run', requireUser, async (req, res) => {
     let ctx: { subject?: string; className?: string; type?: string }
     if (task === 'extract') {
       ctx = {}
-      text = images.length ? 'এই পাতার সব প্রশ্ন আলাদা করো।' : `নিচের লেখা থেকে প্রশ্নগুলো আলাদা করো:\n\n${String(req.body?.text ?? '')}`
+      text = images.length ? 'এই পাতার সব প্রশ্ন আলাদা করো।' : `নিচের লেখা থেকে প্রশ্নগুলো আলাদা করো:\n\n${cut(req.body?.text, 20000)}`
     } else if (task === 'generate' || task === 'analyze') {
-      const r = req.body.request as GenerateRequest
+      const r = cleanRequest(req.body?.request as GenerateRequest)
       ctx = { subject: r.subject, className: r.className, type: r.type }
       text = task === 'analyze' ? analyzeText(r, pageText, images.length > 0) : generateText(r)
       if (task === 'analyze' && !images.length && !pageText) throw new AiError('bad_request', 'বিশ্লেষণের জন্য অন্তত একটি ছবি দিন')
@@ -100,7 +121,7 @@ ai.post('/run', requireUser, async (req, res) => {
     } else {
       const q = req.body.question as Question
       ctx = { subject: q.meta.subject, className: q.meta.className, type: q.type }
-      text = improveText(q, req.body.action as ImproveAction, String(req.body?.note ?? ''))
+      text = improveText(q, req.body.action as ImproveAction, cut(req.body?.note, 1000))
     }
 
     const system = buildSystem(task, ctx)
@@ -122,9 +143,9 @@ ai.post('/run', requireUser, async (req, res) => {
         const shape = out.json as { questions?: unknown; sections?: unknown }
         if (!Array.isArray(isDoc ? shape?.sections : shape?.questions)) throw new AiError('bad_output', 'AI থেকে সঠিক উত্তর আসেনি')
         resting.delete(p.id)
-        spendCredits(user, job, pages)
-        db.prepare('INSERT INTO ai_usage(user_id, provider_id, task, ok, tokens_in, tokens_out, ms, created_at, job, images) VALUES(?, ?, ?, 1, ?, ?, ?, ?, ?, ?)')
-          .run(user.id, p.id, task, out.tokensIn, out.tokensOut, Date.now() - t0, Date.now(), job || null, pages)
+        db.prepare('UPDATE ai_usage SET ok = 1, provider_id = ?, tokens_in = ?, tokens_out = ?, ms = ? WHERE id = ?')
+          .run(p.id, out.tokensIn, out.tokensOut, Date.now() - t0, booking!.id)
+        booking = undefined
         send({ t: 'done', result: out.json, provider: { id: p.id, name: p.name, model: p.model } })
         return void res.end()
       } catch (err) {
@@ -151,5 +172,9 @@ ai.post('/run', requireUser, async (req, res) => {
     }
     if (streaming) { if (!res.writableEnded) { send({ t: 'error', error: e.code, message: e.message }); res.end() } }
     else if (!res.headersSent) res.status(e.code === 'limit' || e.code === 'plan_limit' ? 429 : e.code === 'email' ? 403 : e.code === 'bad_request' ? 400 : 502).json({ error: e.code, message: e.message })
+  } finally {
+    // a call that did not finish gives back the use and the credits it booked
+    booking?.release()
+    if (counted) runningFor.set(user.id, Math.max(0, (runningFor.get(user.id) ?? 1) - 1))
   }
 })

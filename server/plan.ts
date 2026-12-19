@@ -87,13 +87,13 @@ const bn = (n: number) => String(n).replace(/[0-9]/g, (x) => '০১২৩৪৫
 export function usedToday(userId: number) {
   const since = startOfDay()
   const row = db.prepare(`SELECT COUNT(DISTINCT COALESCE(job, 'r' || id)) jobs, COALESCE(SUM(images), 0) images
-    FROM ai_usage WHERE user_id = ? AND ok = 1 AND created_at >= ?`).get(userId, since) as { jobs: number; images: number }
+    FROM ai_usage WHERE user_id = ? AND ok IN (1, 2) AND created_at >= ?`).get(userId, since) as { jobs: number; images: number }
   return { ai: row.jobs, images: row.images }
 }
 
 /** A job id is usable for 20 minutes and 15 calls, so one id cannot stand for a whole day of work. */
 function jobOpen(userId: number, job: string): boolean {
-  const r = db.prepare('SELECT MIN(created_at) first, COUNT(*) n FROM ai_usage WHERE user_id = ? AND job = ? AND ok = 1').get(userId, job) as { first: number | null; n: number }
+  const r = db.prepare('SELECT MIN(created_at) first, COUNT(*) n FROM ai_usage WHERE user_id = ? AND job = ? AND ok IN (1, 2)').get(userId, job) as { first: number | null; n: number }
   return r.first !== null && Date.now() - r.first < 20 * 60_000 && r.n < 15
 }
 
@@ -121,13 +121,34 @@ export function checkAiLimits(user: User, job: string, pages: number, jobPages =
   throw new AiError('plan_limit', `${where} দিনে ${bn(lim.imagesPerDay)}টি ছবি/পাতা দেওয়া যায় — আজ আর ${bn(Math.max(0, lim.imagesPerDay - used.images))}টি বাকি।${more} আরো ব্যবহারের জন্য সাবস্ক্রিপশন পাতা থেকে প্যাকেজ বা ক্রেডিট নিন।`)
 }
 
-/** Call right before a successful AI call is recorded (no await in between): spends credits for what went past the day's limits. */
-export function spendCredits(user: User, job: string, pages: number) {
-  if (user.plan !== 'free') return
-  const lim = limitsFor(user.id), used = usedToday(user.id)
-  const isNew = !job || !jobOpen(user.id, job)
-  const cost = (isNew && used.ai >= lim.aiPerDay ? 1 : 0) + Math.max(0, Math.min(pages, used.images + pages - lim.imagesPerDay))
-  if (cost) db.prepare('UPDATE users SET credits = MAX(0, credits - ?) WHERE id = ?').run(cost, user.id)
+/**
+ * Books an AI call before it runs, in the same step as checkAiLimits (no await in between), so calls sent at
+ * the same moment cannot all pass the limit: the use is counted and credits are taken now.
+ * release() gives the booking back when the call fails.
+ */
+export function reserveAi(user: User, task: string, job: string, pages: number) {
+  let cost = 0
+  if (user.plan === 'free') {
+    const lim = limitsFor(user.id), used = usedToday(user.id)
+    const isNew = !job || !jobOpen(user.id, job)
+    cost = (isNew && used.ai >= lim.aiPerDay ? 1 : 0) + Math.max(0, Math.min(pages, used.images + pages - lim.imagesPerDay))
+    if (cost && db.prepare('UPDATE users SET credits = credits - ? WHERE id = ? AND credits >= ?').run(cost, user.id, cost).changes !== 1)
+      throw new AiError('plan_limit', 'ক্রেডিট যথেষ্ট নেই — সাবস্ক্রিপশন পাতা থেকে ক্রেডিট নিন।')
+  }
+  const id = Number(db.prepare('INSERT INTO ai_usage(user_id, provider_id, task, ok, created_at, job, images) VALUES(?, NULL, ?, 2, ?, ?, ?)')
+    .run(user.id, task, Date.now(), job || null, pages).lastInsertRowid)
+  return {
+    id, cost,
+    release() {
+      db.prepare('DELETE FROM ai_usage WHERE id = ? AND ok = 2').run(id)
+      if (cost) db.prepare('UPDATE users SET credits = credits + ? WHERE id = ?').run(cost, user.id)
+    },
+  }
+}
+
+/** AI calls in the last hour, failed ones included: a cap on cost, whatever the plan. */
+export function callsLastHour(userId: number) {
+  return (db.prepare('SELECT COUNT(*) n FROM ai_usage WHERE user_id = ? AND created_at >= ?').get(userId, Date.now() - 3600_000) as { n: number }).n
 }
 
 /** Free accounts keep a limited number of saved papers. Saving an existing paper is always allowed. */

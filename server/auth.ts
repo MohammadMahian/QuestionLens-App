@@ -127,6 +127,7 @@ export function housekeeping() {
   db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now)
   db.prepare('DELETE FROM password_resets WHERE expires_at < ?').run(now - 24 * 3600_000)
   db.prepare('DELETE FROM email_codes WHERE expires_at < ?').run(now)
+  db.prepare('DELETE FROM ai_usage WHERE ok = 2 AND created_at < ?').run(now - 30 * 60_000) // bookings left by a stopped server
   for (const [k, f] of fails) if (f.until < now) fails.delete(k)
 }
 export function noteLoginFail(key: string) {

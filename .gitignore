@@ -13,3 +13,6 @@ copy.env
 # SutonnyMJ is a licensed font: keep your own copy at client/public/fonts/SutonnyMJ.ttf
 SutonnyMJ.ttf
 research/
+
+# audit reports (may list security issues): keep local
+reports/
