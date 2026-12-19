@@ -70,7 +70,7 @@ export type ProviderTier = 'free' | 'paid'
 export const PROVIDER_CATEGORIES = ['text', 'thinking', 'vision', 'fast', 'other'] as const
 export type ProviderCategory = (typeof PROVIDER_CATEGORIES)[number]
 
-export type AiTask = 'extract' | 'generate' | 'analyze' | 'improve' | 'slides' | 'assignment'
+export type AiTask = 'extract' | 'generate' | 'analyze' | 'improve' | 'slides' | 'assignment' | 'notes'
 export type ImproveAction = 'similar' | 'answer' | 'fix'
 
 export interface GenerateRequest {
@@ -120,9 +120,11 @@ export interface DocSection {
 }
 export interface AiDoc { title: string; subtitle: string; sections: DocSection[]; other_text: string }
 export interface DocRequest {
-  kind: 'slides' | 'assignment'; className: string; subject: string; topic: string; count: number; notes: string; studentName?: string
+  kind: 'slides' | 'assignment' | 'notes'; className: string; subject: string; topic: string; count: number; notes: string; studentName?: string
   /** answers to the questions asked before making it */
   language?: 'bn' | 'en'; depth?: 'short' | 'detailed'
+  /** notes only: a teacher's lesson note for class, or a study note to give students */
+  noteStyle?: 'class' | 'student'
   extras?: { assessment?: boolean; homework?: boolean; table?: boolean; references?: boolean; examples?: boolean }
 }
 

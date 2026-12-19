@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import { Presentation, NotebookPen, Wand2, Square, Download, Printer, Trash2, Check } from 'lucide-react'
+import { Presentation, Wand2, Square, Download, Printer, Trash2, Check } from 'lucide-react'
 import type { AiDoc, DocSection, DocRequest } from '../../../shared/types.ts'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { useAuth } from '../store/auth.ts'
@@ -17,30 +17,36 @@ import { download, uid } from '../lib/util.ts'
 import { THEMES, themeOf, type DocTheme } from '../lib/docThemes.ts'
 import { toEditHtml, fromEditDom, plainText } from '../lib/rich.ts'
 
-type Kind = 'slides' | 'assignment'
+export type DocKind = 'slides' | 'assignment' | 'notes'
+type Kind = DocKind
 type Extras = NonNullable<DocRequest['extras']>
 interface DocState {
-  kind: Kind
+  noteStyle: 'class' | 'student'
   className: string; subject: string; topic: string; notes: string
   slides: number; pages: number
   language: 'bn' | 'en'; depth: 'short' | 'detailed'
   extras: Extras; thanks: boolean
   theme: string
   cover: { studentName: string; roll: string; section: string; date: string }
-  doc: AiDoc | null; docKind: Kind
+  /** one finished document per kind, so each menu keeps its own work */
+  docs: Partial<Record<Kind, AiDoc>>
   set: (p: Partial<DocState>) => void
 }
 const useDoc = create<DocState>()(persist((set) => ({
-  kind: 'slides', className: '', subject: '', topic: '', notes: '', slides: 10, pages: 3,
+  noteStyle: 'class', className: '', subject: '', topic: '', notes: '', slides: 10, pages: 3,
   language: 'bn', depth: 'short', extras: { examples: true, assessment: true, homework: true, table: true, references: false }, thanks: true,
   theme: 'classic', cover: { studentName: '', roll: '', section: '', date: '' },
-  doc: null, docKind: 'slides',
+  docs: {},
   set: (p) => set(p),
-}), { name: 'questionlens-doc' }))
+}), {
+  name: 'questionlens-doc', version: 1,
+  // before v1 one document was kept for slides and assignments together
+  migrate: (old) => { const o = old as { doc?: AiDoc | null; docKind?: Kind } & Partial<DocState>; return { ...o, docs: o.doc ? { [o.docKind ?? 'slides']: o.doc } : {} } as DocState },
+}))
 
 const safeName = (s: string) => plainText(s).replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 60) || 'file'
 
-export function DocCreate() {
+export function DocCreate({ kind }: { kind: Kind }) {
   const t = useT()
   const lang = useUi((s) => s.lang)
   const s = useDoc()
@@ -56,25 +62,29 @@ export function DocCreate() {
   const th = themeOf(s.theme)
   const info = { className: s.className, subject: s.subject, teacher: user.name, institution, ...s.cover, thanks: s.thanks }
   const ex = (k: keyof Extras, v: boolean) => s.set({ extras: { ...s.extras, [k]: v } })
+  const doc = s.docs[kind] ?? null
+  const setDoc = (d: AiDoc | null) => s.set({ docs: { ...useDoc.getState().docs, [kind]: d ?? undefined } })
+  const slides = kind === 'slides', notes = kind === 'notes'
+  const what = slides ? t('স্লাইড', 'slides') : notes ? t('নোট', 'notes') : t('অ্যাসাইনমেন্ট', 'assignment')
 
   const run = async () => {
     if (!s.topic.trim()) return toast(t('টপিক লিখুন', 'Write the topic'), 'error')
     setBusy(true)
     abort.current = new AbortController()
-    pc.start([{ id: 'ai', label: s.kind === 'slides' ? t('AI স্লাইড লিখছে', 'The AI is writing slides') : t('AI অ্যাসাইনমেন্ট লিখছে', 'The AI is writing the assignment') }])
+    pc.start([{ id: 'ai', label: t(`AI ${what} লিখছে`, `The AI is writing the ${what}`) }])
     let ok = false
     try {
-      const doc: DocRequest = { kind: s.kind, className: s.className, subject: s.subject, topic: s.topic.trim(), notes: s.notes, count: s.kind === 'slides' ? s.slides : s.pages, language: s.language, depth: s.depth, extras: s.extras }
-      const { result } = await runAi({ task: s.kind, doc, job: uid() }, abort.current.signal, pc.onAi)
+      const req: DocRequest = { kind, noteStyle: s.noteStyle, className: s.className, subject: s.subject, topic: s.topic.trim(), notes: s.notes, count: slides ? s.slides : s.pages, language: s.language, depth: s.depth, extras: s.extras }
+      const { result } = await runAi({ task: kind, doc: req, job: uid() }, abort.current.signal, pc.onAi)
       const d = result as unknown as AiDoc
       if (!d?.sections?.length) throw new Error(t('AI থেকে কিছু আসেনি — আবার চেষ্টা করুন', 'Nothing came back — try again'))
       const sections: DocSection[] = d.sections.map((x) => ({
         heading: x.heading ?? '', layout: x.layout ?? 'bullets', points: x.points ?? [], points2: x.points2 ?? [],
         label1: x.label1 ?? '', label2: x.label2 ?? '', table: (x.table ?? []).filter((r) => Array.isArray(r) && r.length), text: x.text ?? '', notes: x.notes ?? '',
       }))
-      s.set({ doc: { title: d.title || s.topic, subtitle: d.subtitle ?? '', other_text: '', sections }, docKind: s.kind })
+      setDoc({ title: d.title || s.topic, subtitle: d.subtitle ?? '', other_text: '', sections })
       ok = true
-      toast(s.kind === 'slides' ? t(`${uiNum(sections.length)}টি স্লাইড তৈরি — দরকারে বদলে নামিয়ে নিন`, `${sections.length} slides ready — edit and download`) : t('অ্যাসাইনমেন্ট তৈরি', 'Assignment ready'))
+      toast(slides ? t(`${uiNum(sections.length)}টি স্লাইড তৈরি — দরকারে বদলে নামিয়ে নিন`, `${sections.length} slides ready — edit and download`) : notes ? t('নোট তৈরি', 'Notes ready') : t('অ্যাসাইনমেন্ট তৈরি', 'Assignment ready'))
     } catch (e) {
       if ((e as Error).name !== 'AbortError') { const m = errorText(e, lang); toast(m, 'error'); pc.log(m, 'warn') }
     } finally {
@@ -84,26 +94,35 @@ export function DocCreate() {
     }
   }
 
-  const save = async (what: 'pptx' | 'docx') => {
-    if (!s.doc) return
-    setSaving(what)
+  const save = async (fmt: 'pptx' | 'docx') => {
+    if (!doc) return
+    setSaving(fmt)
     try {
       const m = await import('../lib/docExport.ts')
-      const blob = what === 'pptx' ? await m.slidesPptx(s.doc, info, th) : await m.assignmentDocx(s.doc, info, th)
-      download(`${safeName(s.doc.title)}.${what}`, blob)
+      const blob = fmt === 'pptx' ? await m.slidesPptx(doc, info, th) : await m.assignmentDocx(doc, info, th, notes ? s.noteStyle : undefined)
+      download(`${safeName(doc.title)}.${fmt}`, blob)
     } catch (e) { toast(errorText(e, lang), 'error') } finally { setSaving('') }
   }
-  const editSection = (i: number, p: Partial<DocSection>) => s.doc && s.set({ doc: { ...s.doc, sections: s.doc.sections.map((x, k) => (k === i ? { ...x, ...p } : x)) } })
-  const slides = s.kind === 'slides'
+  const editSection = (i: number, p: Partial<DocSection>) => doc && setDoc({ ...doc, sections: doc.sections.map((x, k) => (k === i ? { ...x, ...p } : x)) })
 
   return (
     <div className="grid gap-5 lg:grid-cols-[400px_minmax(0,1fr)]">
       <Card className="no-print lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:self-start lg:overflow-y-auto">
         <div className="space-y-4 p-4">
-          <Segmented label={t('কী বানাবেন', 'What to make')} value={s.kind} onChange={(kind) => s.set({ kind })} options={[
-            { value: 'slides', label: <span className="flex items-center gap-1.5"><Presentation className="size-4" />{t('স্লাইড / প্রেজেন্টেশন', 'Slides')}</span> },
-            { value: 'assignment', label: <span className="flex items-center gap-1.5"><NotebookPen className="size-4" />{t('অ্যাসাইনমেন্ট', 'Assignment')}</span> },
-          ]} />
+          {notes && (
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium">{t('কেমন নোট', 'Kind of notes')}</p>
+              <div role="radiogroup" aria-label={t('কেমন নোট', 'Kind of notes')} className="grid grid-cols-2 gap-2">
+                {([['class', t('ক্লাস নোট', 'Class notes'), t('আপনি ক্লাসে পড়াবেন: শিখনফল, বোর্ডে লেখা, ক্লাসের প্রশ্ন', 'For you to teach: outcomes, board work, class questions')],
+                   ['student', t('ছাত্রদের নোট', 'Student notes'), t('ছাত্ররা পড়বে: সারকথা, সংজ্ঞা, সাধারণ ভুল, অনুশীলনী', 'For students: summary, terms, common mistakes, practice')]] as const).map(([v, name, hint]) => (
+                  <button key={v} type="button" role="radio" aria-checked={s.noteStyle === v} onClick={() => s.set({ noteStyle: v })}
+                    className={cx('rounded-xl border p-3 text-left transition-colors', s.noteStyle === v ? 'border-brand-500 bg-brand-50 ring-1 ring-brand-500 dark:bg-brand-500/10' : 'border-slate-200 hover:border-slate-400 dark:border-slate-700')}>
+                    <div className="text-sm font-semibold">{name}</div><div className="mt-0.5 text-xs text-slate-500">{hint}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <Field label={t('টপিক', 'Topic')}>{(id) => <Input id={id} value={s.topic} onChange={(e) => s.set({ topic: e.target.value })} placeholder={t('যেমন: সালোকসংশ্লেষণ', 'e.g. Photosynthesis')} autoFocus />}</Field>
 
           <div className="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
@@ -133,15 +152,15 @@ export function DocCreate() {
               <p className="text-sm font-medium">{t('কী কী থাকবে', 'Include')}</p>
               <div className="flex flex-wrap gap-1.5">
                 <Chip on={!!s.extras.examples} onClick={(v) => ex('examples', v)}>{t('বাস্তব উদাহরণ', 'Real-life examples')}</Chip>
-                <Chip on={!!s.extras.assessment} onClick={(v) => ex('assessment', v)}>{slides ? t('মূল্যায়ন প্রশ্ন', 'Check questions') : t('মূল্যায়ন রুব্রিক', 'Marking rubric')}</Chip>
-                {slides && <Chip on={!!s.extras.homework} onClick={(v) => ex('homework', v)}>{t('বাড়ির কাজ', 'Homework')}</Chip>}
+                <Chip on={!!s.extras.assessment} onClick={(v) => ex('assessment', v)}>{slides ? t('মূল্যায়ন প্রশ্ন', 'Check questions') : notes ? (s.noteStyle === 'student' ? t('অনুশীলনী প্রশ্ন', 'Practice questions') : t('ক্লাসের প্রশ্ন', 'Class questions')) : t('মূল্যায়ন রুব্রিক', 'Marking rubric')}</Chip>
+                {(slides || (notes && s.noteStyle === 'class')) && <Chip on={!!s.extras.homework} onClick={(v) => ex('homework', v)}>{t('বাড়ির কাজ', 'Homework')}</Chip>}
                 {!slides && <Chip on={!!s.extras.table} onClick={(v) => ex('table', v)}>{t('সারণি / টেবিল', 'A table')}</Chip>}
                 <Chip on={!!s.extras.references} onClick={(v) => ex('references', v)}>{t('তথ্যসূত্র', 'References')}</Chip>
                 {slides && <Chip on={s.thanks} onClick={(v) => s.set({ thanks: v })}>{t('শেষে "ধন্যবাদ" স্লাইড', '"Thank you" slide')}</Chip>}
               </div>
             </div>
             <ThemePicker value={s.theme} onChange={(theme) => s.set({ theme })} />
-            {!slides && (
+            {kind === 'assignment' && (
               <div className="space-y-2">
                 <p className="text-sm font-medium">{t('কভার পেজ (খালি রাখলে লেখার জায়গা থাকবে)', 'Cover page (leave empty for a blank line)')}</p>
                 <div className="grid grid-cols-2 gap-2">
@@ -155,34 +174,34 @@ export function DocCreate() {
           </div>
 
           <Field label={t('আরো কিছু বলার থাকলে', 'Anything else')}>{(id) => <Textarea id={id} value={s.notes} onChange={(e) => s.set({ notes: e.target.value })}
-            placeholder={slides ? t('যেমন: উদাহরণ গ্রামের জীবন থেকে দাও', 'e.g. Use examples from village life') : t('যেমন: উপসংহারে পরিবেশ রক্ষার কথা লেখো', 'e.g. End with protecting the environment')} />}</Field>
+            placeholder={slides ? t('যেমন: উদাহরণ গ্রামের জীবন থেকে দাও', 'e.g. Use examples from village life') : notes ? t('যেমন: পরীক্ষায় বারবার আসা অংশে জোর দাও', 'e.g. Stress the parts that come up in exams') : t('যেমন: উপসংহারে পরিবেশ রক্ষার কথা লেখো', 'e.g. End with protecting the environment')} />}</Field>
           {!providers.length && <p className="rounded-lg bg-amber-50 p-2 text-sm text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">{t('AI এখনো চালু করা হয়নি।', 'AI is not available yet.')}</p>}
           {busy
             ? <Button variant="danger" className="w-full" icon={<Square className="size-4" />} onClick={() => abort.current?.abort()}>{t('থামান', 'Stop')}</Button>
-            : <Button variant="primary" className="w-full" icon={<Wand2 className="size-4" />} disabled={!providers.length} onClick={run}>{slides ? t('স্লাইড তৈরি করুন', 'Create slides') : t('অ্যাসাইনমেন্ট তৈরি করুন', 'Create assignment')}</Button>}
+            : <Button variant="primary" className="w-full" icon={<Wand2 className="size-4" />} disabled={!providers.length} onClick={run}>{slides ? t('স্লাইড তৈরি করুন', 'Create slides') : notes ? t('নোট তৈরি করুন', 'Create notes') : t('অ্যাসাইনমেন্ট তৈরি করুন', 'Create assignment')}</Button>}
         </div>
       </Card>
 
       <div className="min-w-0 space-y-4">
         {prog && <div className="no-print"><AiProgressCard p={prog} onClose={busy ? undefined : pc.end} /></div>}
-        {!s.doc ? (!prog && <Card><Empty icon={<Presentation className="size-5" />} title={t('শুধু টপিক বলুন', 'Just give a topic')} text={t('বাঁ পাশের কয়েকটা প্রশ্নের উত্তর দিন — AI বিভিন্ন লেআউটে (সংজ্ঞা, ধাপ, তুলনা, টেবিল) সাজানো স্লাইড বা অ্যাসাইনমেন্ট বানাবে। পরে লেখা ও রঙ বদলে PowerPoint/Word নামাবেন।', 'Answer a few questions on the left — the AI lays it out in varied designs (definition, steps, comparison, table). Then edit, colour and download.')} /></Card>) : (
+        {!doc ? (!prog && <Card><Empty icon={<Presentation className="size-5" />} title={t('শুধু টপিক বলুন', 'Just give a topic')} text={t('বাঁ পাশের কয়েকটা প্রশ্নের উত্তর দিন — AI বিভিন্ন লেআউটে (সংজ্ঞা, ধাপ, তুলনা, টেবিল) সাজানো ' + what + ' বানাবে। পরে লেখা ও রঙ বদলে ' + (slides ? 'PowerPoint' : 'Word/PDF') + ' নামাবেন।', 'Answer a few questions on the left — the AI lays it out in varied designs (definition, steps, comparison, table). Then edit, colour and download.')} /></Card>) : (
           <>
             <div className="no-print flex flex-wrap items-center gap-2">
-              {s.docKind === 'slides'
+              {slides
                 ? <Button variant="primary" icon={<Download className="size-4" />} loading={saving === 'pptx'} onClick={() => save('pptx')}>{t('PowerPoint নামান', 'Download PowerPoint')}</Button>
                 : <>
                   <Button variant="primary" icon={<Download className="size-4" />} loading={saving === 'docx'} onClick={() => save('docx')}>{t('Word নামান', 'Download Word')}</Button>
                   <Button icon={<Printer className="size-4" />} onClick={() => window.print()}>{t('প্রিন্ট / PDF', 'Print / PDF')}</Button>
                 </>}
-              <Button variant="ghost" className="ml-auto" icon={<Trash2 className="size-4" />} onClick={() => s.set({ doc: null })}>{t('মুছুন', 'Clear')}</Button>
+              <Button variant="ghost" className="ml-auto" icon={<Trash2 className="size-4" />} onClick={() => setDoc(null)}>{t('মুছুন', 'Clear')}</Button>
             </div>
             <div className="no-print sticky top-14 z-20 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white/95 p-2 text-sm shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
               <RichTools />
               <span className="text-slate-500">{t('লেখায় ক্লিক করে বদলান; শব্দ সিলেক্ট করে রঙ দিন। থিম বদলাতে বাঁ পাশ থেকে বাছুন।', 'Click a text to edit; select words to colour them. Change the theme on the left.')}</span>
             </div>
-            {s.docKind === 'slides'
-              ? <SlidesView d={s.doc} th={th} info={info} edit={editSection} setDoc={(doc) => s.set({ doc })} />
-              : <AssignmentView d={s.doc} th={th} info={info} edit={editSection} setDoc={(doc) => s.set({ doc })} />}
+            {slides
+              ? <SlidesView d={doc} th={th} info={info} edit={editSection} setDoc={setDoc} />
+              : <AssignmentView d={doc} th={th} info={info} edit={editSection} setDoc={setDoc} note={notes ? s.noteStyle : undefined} />}
           </>
         )}
       </div>
@@ -353,13 +372,23 @@ function TableEdit({ rows, th, onChange, small, print }: { rows: string[][]; th:
 }
 
 /** The assignment on screen as it prints: cover page in the theme colours, then the parts. */
-function AssignmentView({ d, th, info, edit, setDoc }: ViewProps) {
+function AssignmentView({ d, th, info, edit, setDoc, note }: ViewProps & { note?: 'class' | 'student' }) {
   const lum = (c: string) => { const n = parseInt(c.slice(1), 16); return (0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255 }
   const A = lum(th.bg) < 0.4 ? th.bg : th.accent, S = lum(th.bg) < 0.4 ? '#eef2ff' : th.soft
   const rows: [string, string | undefined][] = [['শিক্ষার্থীর নাম', info.studentName], ['রোল', info.roll], ['শ্রেণি', info.className], ['শাখা', info.section], ['বিষয়', info.subject], ['শিক্ষকের নাম', info.teacher], ['প্রতিষ্ঠান', info.institution], ['জমার তারিখ', info.date]]
   return (
     <article className="doc-print space-y-5 rounded-xl border border-slate-200 bg-white p-6 text-slate-900 shadow-sm dark:border-slate-800 print:border-0 print:p-0 print:shadow-none">
-      <section className="space-y-5 [break-after:page]">
+      {note ? (
+        // notes: a title band and one info line, no cover page
+        <section className="space-y-2">
+          <div className="rounded-xl px-6 py-6 text-white" style={{ background: A }}>
+            <p className="text-sm opacity-90">{note === 'student' ? 'পড়ার নোট' : 'ক্লাস নোট'}{info.institution ? ` · ${info.institution}` : ''}</p>
+            <RichEditable className="mt-1 block text-2xl font-bold" value={d.title} onChange={(v) => setDoc({ ...d, title: v })} />
+            <RichEditable className="mt-1 block opacity-90" value={d.subtitle} onChange={(v) => setDoc({ ...d, subtitle: v })} />
+          </div>
+          <p className="text-sm text-slate-600">{[info.className && `শ্রেণি: ${info.className}`, info.subject && `বিষয়: ${info.subject}`, info.teacher && `শিক্ষক: ${info.teacher}`].filter(Boolean).join('   ·   ')}</p>
+        </section>
+      ) : <section className="space-y-5 [break-after:page]">
         <div className="rounded-xl px-6 py-10 text-center text-white" style={{ background: A }}>
           {info.institution && <p className="mb-3 text-xl font-bold">{info.institution}</p>}
           <p className="text-sm opacity-90">অ্যাসাইনমেন্ট</p>
@@ -369,7 +398,7 @@ function AssignmentView({ d, th, info, edit, setDoc }: ViewProps) {
         <table className="w-full border-collapse text-[15px]">
           <tbody>{rows.map(([k, v]) => <tr key={k}><td className="w-1/3 border px-3 py-2 font-semibold" style={{ borderColor: A, background: S }}>{k}</td><td className="border px-3 py-2" style={{ borderColor: A }}>{v || ''}</td></tr>)}</tbody>
         </table>
-      </section>
+      </section>}
       {d.sections.map((s, i) => {
         const lay = s.layout ?? 'bullets', pts = s.points ?? [], pts2 = s.points2 ?? []
         return (

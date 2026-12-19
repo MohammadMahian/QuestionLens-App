@@ -3,7 +3,7 @@
 import { db } from '../db.ts'
 import type { AiTask, DocRequest, GenerateRequest, ImproveAction, Question } from '../../shared/types.ts'
 
-interface Ctx { subject?: string; className?: string; type?: string }
+interface Ctx { subject?: string; className?: string; type?: string; noteStyle?: 'class' | 'student' }
 
 const OUTPUT_RULES = `আউটপুট শুধু JSON, নির্দিষ্ট স্কিমা অনুযায়ী।
 - type: mcq | cq | short | broad | fill | tf
@@ -98,6 +98,7 @@ const TASK_INTRO: Record<AiTask, string> = {
   improve: 'তুমি বাংলাদেশের অভিজ্ঞ প্রশ্নকর্তা। দেওয়া প্রশ্নটি নির্দেশ অনুযায়ী উন্নত করবে।',
   slides: 'তুমি বাংলাদেশের অভিজ্ঞ শিক্ষক। শ্রেণিকক্ষে দেখানোর জন্য পাঠ্যবই অনুযায়ী নির্ভুল ও সহজ ভাষার প্রেজেন্টেশন স্লাইড লিখবে।',
   assignment: 'তুমি বাংলাদেশের অভিজ্ঞ শিক্ষক। মাধ্যমিক ও উচ্চ মাধ্যমিকের অ্যাসাইনমেন্টের প্রচলিত কাঠামো অনুযায়ী পাঠ্যবইভিত্তিক নির্ভুল, মৌলিক অ্যাসাইনমেন্ট লিখবে।',
+  notes: 'তুমি বাংলাদেশের অভিজ্ঞ শিক্ষক। পাঠ্যবই অনুযায়ী নির্ভুল, গোছানো ও সহজবোধ্য লেকচার নোট লিখবে।',
 }
 
 const DOC_RULES = `আউটপুট শুধু JSON: title, subtitle, sections (প্রতিটিতে heading, layout, points, points2, label1, label2, table, text, notes), other_text। যে ঘর লাগবে না সেটি "" বা [] রাখবে।
@@ -124,10 +125,21 @@ const ASSIGNMENT_RULES = `অ্যাসাইনমেন্টের নি�
 - অনুচ্ছেদের অংশে layout "bullets" (text সহ); তুলনা থাকলে "compare", তথ্য সারণিতে "table", সংজ্ঞা/মূলকথা "highlight"।`
 
 
+const CLASS_NOTE_RULES = `ক্লাস নোটের নিয়ম (শিক্ষক ক্লাসে পড়ানোর জন্য ব্যবহার করবেন):
+- title এ পাঠের শিরোনাম; subtitle এ শ্রেণি, বিষয় ও অধ্যায়।
+- sections এর ক্রম: "শিখনফল" (points — এই পাঠ শেষে শিক্ষার্থীরা যা পারবে), "পূর্বজ্ঞান যাচাই" (points — শুরুতে ক্লাসে জিজ্ঞাসার ২–৩টি প্রশ্ন), তারপর পাঠের মূল অংশগুলো ক্রমানুসারে (প্রতিটিতে text এ শিক্ষকের বোঝানোর কথা, points এ মূল পয়েন্ট), "বোর্ডে লেখার অংশ" (layout "highlight" — text এ সংজ্ঞা/সূত্র/মূলকথা), "শ্রেণির কাজ / আলোচনার প্রশ্ন" (points), "সারসংক্ষেপ" (points), শেষে "বাড়ির কাজ" (points)।
+- ভাষা শিক্ষকের উদ্দেশে, ক্লাসে কীভাবে বোঝাবেন তা স্পষ্ট করে; notes "" রাখবে।`
+
+const STUDENT_NOTE_RULES = `ছাত্রদের নোটের নিয়ম (শিক্ষার্থীরা নিজে পড়ে বুঝবে ও পরীক্ষার আগে রিভিশন দেবে):
+- title এ অধ্যায়/টপিকের নাম; subtitle এ শ্রেণি ও বিষয়।
+- sections এর ক্রম: "এক নজরে" (layout "highlight" — text এ পুরো টপিকের ২–৩ বাক্যের সারকথা), "গুরুত্বপূর্ণ সংজ্ঞা ও পরিভাষা" (layout "table" — প্রথম সারি "পরিভাষা" ও "অর্থ"), তারপর মূল বিষয়গুলো আলাদা অংশে (text এ সহজ ব্যাখ্যা, points এ মনে রাখার পয়েন্ট; পার্থক্য থাকলে "compare", ধাপ থাকলে "steps"), "সূত্র ও মনে রাখার বিষয়" (layout "highlight"), "সাধারণ ভুল" (points — শিক্ষার্থীরা যা ভুল করে ও সঠিকটা কী), শেষে "অনুশীলনী প্রশ্ন" (points — প্রশ্নের পরে বন্ধনীতে সংক্ষিপ্ত উত্তর)।
+- ভাষা শিক্ষার্থীর উদ্দেশে, সহজ ও বন্ধুসুলভ; কঠিন শব্দ এলে ব্যাখ্যা করবে; notes "" রাখবে।`
+
 export function buildSystem(task: AiTask, ctx: Ctx): string {
-  if (task === 'slides' || task === 'assignment') {
+  if (task === 'slides' || task === 'assignment' || task === 'notes') {
     const rules = rulesFor({ ...ctx, type: task })
-    return [TASK_INTRO[task], DOC_RULES, task === 'slides' ? SLIDE_RULES : ASSIGNMENT_RULES,
+    const body = task === 'slides' ? SLIDE_RULES : task === 'assignment' ? ASSIGNMENT_RULES : ctx.noteStyle === 'student' ? STUDENT_NOTE_RULES : CLASS_NOTE_RULES
+    return [TASK_INTRO[task], DOC_RULES, body,
       ...(rules.length ? ['কাজের নিয়ম (সবসময় মানবে):\n' + rules.map((r, i) => `${i + 1}. ${r}`).join('\n')] : [])].join('\n\n')
   }
   const parts = [TASK_INTRO[task], OUTPUT_RULES]
@@ -186,15 +198,16 @@ export function docText(r: DocRequest): string {
   const x = r.extras ?? {}
   const want = [
     x.examples && 'বাস্তব জীবনের উদাহরণ',
-    x.table && r.kind === 'assignment' && 'অন্তত একটি সারণি (table layout)',
-    x.assessment && (r.kind === 'slides' ? 'শেষে মূল্যায়ন প্রশ্ন (৩–৪টি)' : 'মূল্যায়ন রুব্রিক'),
-    x.homework && r.kind === 'slides' && 'বাড়ির কাজ',
+    x.table && r.kind !== 'slides' && 'অন্তত একটি সারণি (table layout)',
+    x.assessment && (r.kind === 'slides' ? 'শেষে মূল্যায়ন প্রশ্ন (৩–৪টি)' : r.kind === 'notes' ? (r.noteStyle === 'student' ? 'অনুশীলনী প্রশ্ন উত্তরসহ' : 'শ্রেণির কাজ / আলোচনার প্রশ্ন') : 'মূল্যায়ন রুব্রিক'),
+    x.homework && (r.kind === 'slides' || (r.kind === 'notes' && r.noteStyle !== 'student')) && 'বাড়ির কাজ',
     x.references && 'তথ্যসূত্র (পাঠ্যবই ও নির্ভরযোগ্য উৎস)',
   ].filter(Boolean)
   return [
     `শ্রেণি: ${r.className || 'উল্লেখ নেই'}`,
     `বিষয়: ${r.subject || 'উল্লেখ নেই'}`,
     `টপিক: ${r.topic}`,
+    r.kind === 'notes' ? (r.noteStyle === 'student' ? 'ধরন: ছাত্রদের পড়ার নোট' : 'ধরন: শিক্ষকের ক্লাস নোট') : '',
     r.kind === 'slides' ? `স্লাইড সংখ্যা: ${r.count}টি (sections এ ঠিক ${r.count}টি)` : `দৈর্ঘ্য: প্রায় ${r.count} পৃষ্ঠা`,
     r.language === 'en' ? 'ভাষা: ইংরেজি (সব লেখা ইংরেজিতে)' : 'ভাষা: বাংলা',
     r.depth === 'detailed'

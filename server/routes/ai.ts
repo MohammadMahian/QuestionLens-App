@@ -83,13 +83,13 @@ ai.post('/run', requireUser, async (req, res) => {
     res.write(JSON.stringify(ev) + '\n')
   }
   try {
-    if (!['extract', 'generate', 'analyze', 'improve', 'slides', 'assignment'].includes(task)) throw new AiError('bad_request', 'অজানা কাজ')
+    if (!['extract', 'generate', 'analyze', 'improve', 'slides', 'assignment', 'notes'].includes(task)) throw new AiError('bad_request', 'অজানা কাজ')
     if (task === 'improve' && !(req.body?.question && typeof req.body.question === 'object')) throw new AiError('bad_request', 'কোন প্রশ্ন ঠিক করতে হবে তা আসেনি')
     // questions this call asks for: one call at most 40, one job at most JOB_QUESTIONS in all
     const asked = task === 'generate' || task === 'analyze' ? cleanRequest(req.body?.request as GenerateRequest) : null
     const questions = asked ? asked.counts.easy + asked.counts.medium + asked.counts.hard : 0
     if (questions > 40) throw new AiError('bad_request', 'একবারে সর্বোচ্চ ৪০টি প্রশ্ন চাওয়া যায়')
-    const isDoc = task === 'slides' || task === 'assignment'
+    const isDoc = task === 'slides' || task === 'assignment' || task === 'notes'
     let images = isDoc ? [] : toImages(req.body?.images)
     // one teacher action may take several calls (a full paper, split pages): they share a job id
     const job = String(req.body?.job ?? '').slice(0, 40)
@@ -112,7 +112,7 @@ ai.post('/run', requireUser, async (req, res) => {
     const list = candidates(req.body?.providerId, images.length > 0 && !pageText)
 
     let text: string
-    let ctx: { subject?: string; className?: string; type?: string }
+    let ctx: { subject?: string; className?: string; type?: string; noteStyle?: 'class' | 'student' }
     if (task === 'extract') {
       ctx = {}
       text = images.length ? 'এই পাতার সব প্রশ্ন আলাদা করো।' : `নিচের লেখা থেকে প্রশ্নগুলো আলাদা করো:\n\n${cut(req.body?.text, 20000)}`
@@ -124,8 +124,8 @@ ai.post('/run', requireUser, async (req, res) => {
     } else if (isDoc) {
       const r = req.body.doc as DocRequest
       if (!String(r?.topic ?? '').trim()) throw new AiError('bad_request', 'টপিক লিখুন')
-      ctx = { subject: r.subject, className: r.className }
-      text = docText({ ...r, kind: task, topic: String(r.topic).slice(0, 300), notes: String(r.notes ?? '').slice(0, 1000), count: Math.min(25, Math.max(1, Number(r.count) || 10)) })
+      ctx = { subject: r.subject, className: r.className, noteStyle: r.noteStyle === 'student' ? 'student' : 'class' }
+      text = docText({ ...r, kind: task, noteStyle: r.noteStyle === 'student' ? 'student' : 'class', topic: String(r.topic).slice(0, 300), notes: String(r.notes ?? '').slice(0, 1000), count: Math.min(25, Math.max(1, Number(r.count) || 10)) })
     } else {
       const q = req.body.question as Question
       ctx = { subject: q.meta?.subject, className: q.meta?.className, type: q.type }

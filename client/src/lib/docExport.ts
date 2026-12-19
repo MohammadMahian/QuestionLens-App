@@ -150,7 +150,8 @@ export async function slidesPptx(d: AiDoc, info: DocInfo, th: DocTheme): Promise
 
 // ---------- Word ----------
 /** Assignment as a Word file: a cover page in the theme colours, then each part in its layout. */
-export async function assignmentDocx(d: AiDoc, info: DocInfo, th: DocTheme): Promise<Blob> {
+/** note: make lecture notes instead (a title band and an info line, no cover page) */
+export async function assignmentDocx(d: AiDoc, info: DocInfo, th: DocTheme, note?: 'class' | 'student'): Promise<Blob> {
   const { Document, Packer, Paragraph, TextRun, AlignmentType, HeadingLevel, Table, TableRow, TableCell, WidthType, BorderStyle, ShadingType, UnderlineType, PageBreak } = await import('docx')
   const A = hex(printAccent(th)), S = hex(printSoft(th))
   const font = { ascii: BN_FONT, hAnsi: BN_FONT, cs: BN_FONT, eastAsia: BN_FONT }
@@ -176,20 +177,25 @@ export async function assignmentDocx(d: AiDoc, info: DocInfo, th: DocTheme): Pro
     ['শিক্ষার্থীর নাম', info.studentName ?? ''], ['রোল', info.roll ?? ''], ['শ্রেণি', info.className], ['শাখা', info.section ?? ''],
     ['বিষয়', info.subject], ['শিক্ষকের নাম', info.teacher], ['প্রতিষ্ঠান', info.institution], ['জমার তারিখ', info.date ?? ''],
   ]
-  const children: (InstanceType<typeof Paragraph> | InstanceType<typeof Table>)[] = [
-    new Table({
+  const band = (label: string, extra: InstanceType<typeof Paragraph>[] = []) => new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
       borders: { top: none, bottom: none, left: none, right: none, insideHorizontal: none, insideVertical: none },
       rows: [new TableRow({ children: [new TableCell({
         shading: fill(A), margins: { top: 500, bottom: 500, left: 400, right: 400 },
         children: [
           ...(info.institution ? [new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 200 }, children: [new TextRun({ text: info.institution, font, size: 30, bold: true, color: 'FFFFFF' })] })] : []),
-          new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 120 }, children: [new TextRun({ text: 'অ্যাসাইনমেন্ট', font, size: 24, color: 'FFFFFF' })] }),
+          new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 120 }, children: [new TextRun({ text: label, font, size: 24, color: 'FFFFFF' })] }),
           new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 120 }, children: richRuns(d.title).map((r) => new TextRun({ text: r.text, font, size: 44, bold: true, color: 'FFFFFF' })) }),
           ...(d.subtitle ? [new Paragraph({ alignment: AlignmentType.CENTER, children: [new TextRun({ text: plainText(d.subtitle), font, size: 26, color: 'FFFFFF' })] })] : []),
+          ...extra,
         ],
       })] })],
-    }),
+    })
+  const children: (InstanceType<typeof Paragraph> | InstanceType<typeof Table>)[] = note ? [
+    band(note === 'student' ? 'পড়ার নোট' : 'ক্লাস নোট'),
+    new Paragraph({ spacing: { before: 120, after: 240 }, children: [new TextRun({ text: [info.className && `শ্রেণি: ${info.className}`, info.subject && `বিষয়: ${info.subject}`, info.teacher && `শিক্ষক: ${info.teacher}`].filter(Boolean).join('    ·    '), font, size: 22, color: '475569' })] }),
+  ] : [
+    band('অ্যাসাইনমেন্ট'),
     new Paragraph({ spacing: { after: 400 }, children: [] }),
     new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },

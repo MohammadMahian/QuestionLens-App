@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { EmailVerify } from '../components/EmailVerify.tsx'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import { Layers, Presentation } from 'lucide-react'
+import { Layers, Presentation, NotebookPen, BookOpen } from 'lucide-react'
 import { BoardCreate } from './BoardCreate.tsx'
 import { DocCreate } from './DocCreate.tsx'
 import { Sparkles, BookOpenText, ImagePlus, Trash2, Square, Wand2, FileText, Loader2 } from 'lucide-react'
@@ -41,35 +41,44 @@ const useCreate = create<CreateState>()(persist((set) => ({
 
 const ORDER: Record<string, number> = { easy: 0, medium: 1, hard: 2, '': 3 }
 
-type CreateKind = 'single' | 'board' | 'doc'
-const useKind = create<{ kind: CreateKind; set: (k: CreateKind) => void }>()(persist((set) => ({ kind: 'single', set: (kind) => set({ kind }) }), { name: 'questionlens-create-kind' }))
+/** The five things the Create menu makes; each has its own address, #/create/<kind>. */
+export type CreateKind = 'single' | 'board' | 'slides' | 'assignment' | 'notes'
+export const CREATE_KINDS: CreateKind[] = ['single', 'board', 'slides', 'assignment', 'notes']
+export const createKindOf = (): CreateKind => {
+  const k = location.hash.replace('#/', '').split('/')[1] as CreateKind
+  return CREATE_KINDS.includes(k) ? k : 'single'
+}
+export function createMenu(t: (bn: string, en: string) => string): { kind: CreateKind; icon: React.ReactNode; label: string; hint: string }[] {
+  return [
+    { kind: 'single', icon: <Sparkles className="size-4.5" />, label: t('প্রশ্ন', 'Questions'), hint: t('বিষয় বা বইয়ের পাতা থেকে নতুন প্রশ্ন', 'New questions from a topic or book pages') },
+    { kind: 'board', icon: <Layers className="size-4.5" />, label: t('বোর্ড প্যাটার্ন', 'Board pattern'), hint: t('বোর্ডের মতো পুরো প্রশ্নপত্র একবারে', 'A whole board-style paper at once') },
+    { kind: 'slides', icon: <Presentation className="size-4.5" />, label: t('স্লাইড / প্রেজেন্টেশন', 'Slides / presentation'), hint: t('ক্লাসের স্লাইড, PowerPoint নামান', 'Class slides, download as PowerPoint') },
+    { kind: 'assignment', icon: <NotebookPen className="size-4.5" />, label: t('অ্যাসাইনমেন্ট', 'Assignment'), hint: t('কভার পেজসহ অ্যাসাইনমেন্ট, Word/PDF', 'Assignment with cover page, Word/PDF') },
+    { kind: 'notes', icon: <BookOpen className="size-4.5" />, label: t('নোট', 'Notes'), hint: t('ক্লাস নোট বা ছাত্রদের পড়ার নোট', 'Class notes or study notes for students') },
+  ]
+}
 
-export function CreatePage() {
+export function CreatePage({ kind }: { kind: CreateKind }) {
   const t = useT()
-  const { kind, set } = useKind()
+  const item = createMenu(t).find((x) => x.kind === kind)!
   const intro: Record<CreateKind, [string, string]> = {
     single: ['বিষয় বা গাইড বইয়ের পাতা দিন — AI বোর্ডের ফরমেটে নতুন প্রশ্ন বানাবে, সহজ/মধ্যম/কঠিন ভাগ করে।', 'Give a topic or guide-book pages — the AI writes new board-style questions, split into easy, medium and hard.'],
     board: ['বহুনির্বাচনি, সৃজনশীল, সংক্ষিপ্ত — বোর্ডের মতো পুরো প্রশ্নপত্র একবারে, "যেকোনো N টির উত্তর" সহ।', 'MCQ, creative and short together — a whole board-style paper at once, with "answer any N".'],
-    doc: ['শুধু টপিক বলুন — ক্লাসের স্লাইড বা অ্যাসাইনমেন্ট বানিয়ে দেবে।', 'Just give a topic — get class slides or an assignment.'],
+    slides: ['শুধু টপিক বলুন — বিভিন্ন লেআউটে সাজানো ক্লাসের স্লাইড বানিয়ে দেবে, PowerPoint এ নামাবেন।', 'Just give a topic — get class slides in varied layouts, download as PowerPoint.'],
+    assignment: ['শুধু টপিক বলুন — কভার পেজ, নির্দেশনা ও রুব্রিকসহ অ্যাসাইনমেন্ট বানিয়ে দেবে।', 'Just give a topic — get an assignment with cover page, guidance and rubric.'],
+    notes: ['ক্লাসে পড়ানোর নোট বা ছাত্রদের পড়ার নোট — টপিক দিন, গুছিয়ে লিখে দেবে।', 'Lesson notes for class or study notes for students — give the topic.'],
   }
   return (
     <div className="space-y-5">
-      <div className="no-print space-y-3">
-        <div>
-          <h1 className="text-2xl font-bold">{t('প্রশ্ন তৈরি', 'Create Question')}</h1>
-          <p className="text-slate-500">{t(...intro[kind])}</p>
-        </div>
-        <Segmented label={t('কী বানাবেন', 'What to make')} value={kind} onChange={set} options={[
-          { value: 'single', label: <span className="flex items-center gap-1.5"><Sparkles className="size-4" />{t('প্রশ্ন', 'Questions')}</span> },
-          { value: 'board', label: <span className="flex items-center gap-1.5"><Layers className="size-4" />{t('বোর্ড প্যাটার্ন', 'Board pattern')}</span> },
-          { value: 'doc', label: <span className="flex items-center gap-1.5"><Presentation className="size-4" />{t('স্লাইড / অ্যাসাইনমেন্ট', 'Slides / assignment')}</span> },
-        ]} />
+      <div className="no-print">
+        <h1 className="flex items-center gap-2 text-2xl font-bold"><span className="grid size-9 place-items-center rounded-lg bg-brand-50 text-brand-700 dark:bg-brand-500/15 dark:text-brand-100">{item.icon}</span>{item.label}</h1>
+        <p className="mt-1 text-slate-500">{t(...intro[kind])}</p>
       </div>
       <EmailVerify compact />
       <FreeLimitBar />
       {kind === 'single' && <SingleCreate />}
       {kind === 'board' && <BoardCreate />}
-      {kind === 'doc' && <DocCreate />}
+      {(kind === 'slides' || kind === 'assignment' || kind === 'notes') && <DocCreate key={kind} kind={kind} />}
     </div>
   )
 }

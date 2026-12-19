@@ -1,7 +1,7 @@
 // Subscription page (from the main menu): one price table (free, limit packages, unlimited) with a
 // plan-length switch, then credits, then the teacher's own plan and usage.
 import { useEffect, useState } from 'react'
-import { Check, Minus } from 'lucide-react'
+import { ArrowRight, Check, Minus } from 'lucide-react'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { api } from '../lib/api.ts'
 import { Button, Spinner, cx } from '../components/ui.tsx'
@@ -20,6 +20,9 @@ interface Tier {
   current: boolean; featured?: boolean
   buy?: () => void; blocked?: string
 }
+
+/** a solid green "buy" button, so it reads as something to press */
+const GO = 'group flex h-10 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 text-[15px] font-semibold text-white shadow-sm shadow-emerald-600/30 transition hover:bg-emerald-700 hover:shadow-md active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2 dark:ring-offset-slate-900'
 
 export function PlansPage() {
   const t = useT()
@@ -72,6 +75,7 @@ export function PlansPage() {
     { name: t('ছবি বা বইয়ের পাতা থেকে প্রশ্ন', 'Questions from photos or book pages'), in: all },
     { name: t('স্লাইড / প্রেজেন্টেশন', 'Slides / presentation'), detail: t('PowerPoint হিসেবে নামানো যায়', 'Download as PowerPoint'), in: all },
     { name: t('অ্যাসাইনমেন্ট', 'Assignment'), detail: t('Word ও PDF', 'Word and PDF'), in: all },
+    { name: t('লেকচার নোট', 'Lecture notes'), detail: t('ক্লাস নোট ও ছাত্রদের পড়ার নোট, Word ও PDF', 'Class notes and student study notes, Word and PDF'), in: all },
     { name: t('প্রশ্ন ব্যাংক', 'Question bank'), detail: t('নিজের ও অন্য শিক্ষকদের শেয়ার করা প্রশ্ন', 'Your own and other teachers’ shared questions'), in: all },
     { name: t('প্রশ্নপত্র সাজানো ও একাধিক সেট', 'Paper layout and multiple sets'), in: all },
     { name: t('OMR শিট', 'OMR sheet'), in: all },
@@ -92,8 +96,11 @@ export function PlansPage() {
     if (x.current) return <Button className="w-full" disabled>{t('বর্তমান প্ল্যান', 'Current plan')}</Button>
     if (!x.buy) return <div className="h-10" />
     const forSale = !!num(x.prices?.[months])
-    return <Button className="w-full" variant={x.featured ? 'primary' : 'secondary'} disabled={!forSale || !!x.blocked} title={x.blocked} onClick={x.buy}>
+    if (x.featured || x.blocked || !forSale) return <Button className="w-full" variant={x.featured ? 'primary' : 'secondary'} disabled={!forSale || !!x.blocked} title={x.blocked} onClick={x.buy}>
       {x.blocked ?? (x.id === 'unlimited' ? t('আনলিমিটেড নিন', 'Go unlimited') : t('প্যাকেজ নিন', 'Choose package'))}</Button>
+    // other packages: a solid green button so it reads as something to press
+    return <button type="button" onClick={x.buy} className={cx(GO, 'w-full')}>
+      {t('প্যাকেজ নিন', 'Choose package')}<ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" /></button>
   }
 
   const packs = plan.creditPacks.filter((c) => c.price)
@@ -186,7 +193,7 @@ export function PlansPage() {
             </tbody>
           </table>
         </div>
-        <p className="text-center text-xs text-slate-500">{t('প্রশ্ন, বোর্ড প্যাটার্ন, স্লাইড আর অ্যাসাইনমেন্ট — প্রতিবার বানানো ১ বার AI ব্যবহার হিসেবে গোনা হয়।', 'Questions, board pattern, slides and assignments each count as 1 AI use.')}</p>
+        <p className="text-center text-xs text-slate-500">{t('প্রশ্ন, বোর্ড প্যাটার্ন, স্লাইড, অ্যাসাইনমেন্ট আর নোট — প্রতিবার বানানো ১ বার AI ব্যবহার হিসেবে গোনা হয়।', 'Questions, board pattern, slides, assignments and notes each count as 1 AI use.')}</p>
       </section>
 
       <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 text-sm text-slate-500">
@@ -214,9 +221,9 @@ export function PlansPage() {
               </button>
             ))}
           </div>
-          <Button variant="secondary" disabled={pending} title={why}
+          <button type="button" className={GO} disabled={pending} title={why}
             onClick={() => setBuy({ kind: 'credits', item: chosen.id, title: t(`${uiNum(chosen.credits)} ক্রেডিট`, `${chosen.credits} credits`), options: [{ value: '0', label: t(`${uiNum(chosen.credits)} ক্রেডিট`, `${chosen.credits} credits`), price: chosen.price }] })}>
-            {t(`৳${uiNum(chosen.price)} দিয়ে কিনুন`, `Buy for ৳${chosen.price}`)}</Button>
+            {t(`৳${uiNum(chosen.price)} দিয়ে কিনুন`, `Buy for ৳${chosen.price}`)}<ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" /></button>
         </section>
       )}
 

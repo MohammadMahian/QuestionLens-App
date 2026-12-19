@@ -171,7 +171,7 @@ export function PlanCard({ plan, reload, noBuy = false }: { plan: PlanInfo; relo
         </div>
         {plan.plan === 'free' && (
           <div className="space-y-3">
-            {meter(t('আজ AI ব্যবহার (প্রশ্ন, স্লাইড, অ্যাসাইনমেন্ট)', 'AI uses today (questions, slides, assignments)'), plan.used.ai, plan.limits.aiPerDay)}
+            {meter(t('আজ AI ব্যবহার (প্রশ্ন, স্লাইড, অ্যাসাইনমেন্ট, নোট)', 'AI uses today (questions, slides, assignments, notes)'), plan.used.ai, plan.limits.aiPerDay)}
             {meter(t('আজ ছবি/পাতা', 'Pictures/pages today'), plan.used.images, plan.limits.imagesPerDay)}
             {meter(t('সংরক্ষিত প্রশ্নপত্র', 'Saved papers'), plan.used.papers, plan.limits.papers)}
             <p className="text-xs text-slate-500">{t('দৈনিক সীমা প্রতিদিন রাত ১২টায় আবার শুরু হয়।', 'Daily limits reset at midnight.')}{plan.credits > 0 && t(' সীমা শেষ হলে ক্রেডিট থেকে কাটা হবে।', ' Past the limit, credits are used.')}</p>
