@@ -97,3 +97,12 @@ describe('PDF page cleaning', () => {
     expect(out).toContain('<p>ok</p>')
   })
 })
+
+describe('AI key never shown', () => {
+  it('blanks the key, its parts, the private address and key-like text', async () => {
+    const { redactSecrets } = await import('./ai/providers.ts')
+    const key = 'test-only-key-1234567890abcdef'
+    const out = redactSecrets(`Incorrect API key provided: test-onl...abcdef at https://my.private/v1?key=${key} Bearer abcdefgh12345678 sk-proj-AAAAAAAA AIzaSyDUMMYDUMMYDUMMY`, key, 'https://my.private/v1')
+    expect(out).not.toMatch(/test-onl|abcdef|my\.private|abcdefgh12345678|sk-proj|AIzaSy/)
+  })
+})

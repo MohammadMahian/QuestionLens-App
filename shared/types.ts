@@ -59,7 +59,14 @@ export interface ProviderInfo {
   /** set when the server switched the model off for failing too often */
   autoOffAt?: number | null
   autoOffReason?: string
+  /** admin-only grouping: a free or a paid key (does not change who may use it) */
+  tier: ProviderTier
+  /** what this model is best at, for grouping in the admin list */
+  category: ProviderCategory
 }
+export type ProviderTier = 'free' | 'paid'
+export const PROVIDER_CATEGORIES = ['text', 'thinking', 'vision', 'fast', 'other'] as const
+export type ProviderCategory = (typeof PROVIDER_CATEGORIES)[number]
 
 export type AiTask = 'extract' | 'generate' | 'analyze' | 'improve' | 'slides' | 'assignment'
 export type ImproveAction = 'similar' | 'answer' | 'fix'

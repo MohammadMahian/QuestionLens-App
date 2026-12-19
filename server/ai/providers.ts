@@ -24,6 +24,23 @@ function parseJson(text: string): unknown {
   }
 }
 
+/**
+ * Error text from an AI service can repeat the key (whole or in part) or the private address it was sent to.
+ * It reaches teachers and logs, so both, and anything that looks like a key, are blanked out first.
+ */
+export function redactSecrets(text: string, key = '', baseUrl = ''): string {
+  let s = String(text ?? '')
+  if (key && key.length >= 6) s = s.split(key).join('***')
+  if (key && key.length >= 12) for (const part of [key.slice(0, 8), key.slice(-6)]) s = s.split(part).join('***')
+  if (baseUrl) s = s.split(baseUrl).join('[AI address]')
+  return s
+    .replace(/\b(sk|pk|rk|gsk|xai|nvapi|hf|or)[-_][A-Za-z0-9_\-*.]{6,}/gi, '***')
+    .replace(/\bAIza[0-9A-Za-z_\-]{10,}/g, '***')
+    .replace(/([?&](key|api_key|apikey|token|access_token)=)[^&\s"']+/gi, '$1***')
+    .replace(/(bearer\s+)[A-Za-z0-9._\-]{8,}/gi, '$1***')
+    .replace(/\b[A-Za-z0-9_\-]{32,}\b/g, '***')
+}
+
 function mapError(err: unknown): AiError {
   if (err instanceof AiError) return err
   const e = err as { status?: number; name?: string; message?: string; code?: string }
@@ -50,6 +67,7 @@ export async function callAi(p: ProviderConfig, c: AiCall): Promise<AiOutput> {
       return await callOpenAi(p, c)
     } catch (err) {
       const e = mapError(err)
+      e.message = redactSecrets(e.message, p.apiKey, p.baseUrl)
       if (!RETRYABLE.has(e.code) || attempt >= RETRY_DELAYS.length || c.signal?.aborted) throw e
       await new Promise((r) => setTimeout(r, RETRY_DELAYS[attempt]))
       if (c.signal?.aborted) throw new AiError('aborted', 'থামানো হয়েছে')

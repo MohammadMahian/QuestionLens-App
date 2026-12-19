@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { EmailVerify } from '../components/EmailVerify.tsx'
 import { LayoutDashboard, Users, Bot, Brain, ListTree, Activity, Plus, Trash2, Pencil, PlugZap, Star, Download, Upload, Check, RefreshCw, Sigma, ChevronRight, ShieldCheck, LogOut, UserRound, Library, Search, ChevronUp, ChevronDown, MessageSquareWarning, Menu, KeyRound, Copy, Eye, EyeOff, Crown } from 'lucide-react'
 import { PlansTab } from './AdminPlans.tsx'
-import { Q_TYPES, type Question, type MemoryCorrection, type MemoryExample, type MemoryRule, type ProviderInfo, type ProviderKind, type TaxonomyItem, type Role } from '../../../shared/types.ts'
+import { Q_TYPES, PROVIDER_CATEGORIES, type ProviderTier, type ProviderCategory, type Question, type MemoryCorrection, type MemoryExample, type MemoryRule, type ProviderInfo, type ProviderKind, type TaxonomyItem, type Role } from '../../../shared/types.ts'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { useAuth, isMixedSubject } from '../store/auth.ts'
 import { api, errorText } from '../lib/api.ts'
@@ -566,11 +566,16 @@ const loginText = (l: { username: string; password: string }, lang: 'bn' | 'en')
 const KIND_LABEL: Record<ProviderKind, string> = { anthropic: 'Claude (Anthropic)', openai: 'OpenAI', gemini: 'Google Gemini', custom: 'OpenAI-compatible' }
 const MODEL_HINT: Record<ProviderKind, string> = { anthropic: 'claude-sonnet-5-5', openai: '', gemini: '', custom: '' }
 type PForm = Partial<ProviderInfo> & { apiKey?: string }
+const CAT_LABEL: Record<ProviderCategory, [string, string]> = {
+  text: ['প্রশ্ন ও লেখা', 'Questions and text'], thinking: ['গভীর চিন্তা (ডিপ থিংকিং)', 'Deep thinking'],
+  vision: ['ছবি থেকে লেখা', 'Image to text'], fast: ['দ্রুত ও হালকা', 'Fast and light'], other: ['অন্যান্য', 'Other'],
+}
 
 function ProvidersTab() {
   const t = useT()
   const lang = useUi((s) => s.lang)
   const [list, reload] = useLoad<ProviderInfo[]>('/admin/providers')
+  const L = (x: [string, string]) => (lang === 'bn' ? x[0] : x[1])
   const [form, setForm] = useState<PForm | null>(null)
   const [models, setModels] = useState<string[]>([])
   const [busy, setBusy] = useState('')
@@ -598,16 +603,24 @@ function ProvidersTab() {
       toast(r.ok ? t(`কাজ করছে (${uiNum(((r.ms ?? 0) / 1000).toFixed(1))} সেকেন্ড)`, `Working (${((r.ms ?? 0) / 1000).toFixed(1)} s)`) : `${t('কাজ করছে না', 'Not working')}: ${r.message}`, r.ok ? 'success' : 'error')
     } catch (e) { toast(errorText(e, lang), 'error') } finally { setBusy('') }
   }
-  const move = async (i: number, d: -1 | 1) => {
+  /** Up/down swaps with the next model in the same group; the try order stays one list for the whole site. */
+  const move = async (p: ProviderInfo, d: -1 | 1) => {
     if (!list) return
-    const ids = list.map((x) => x.id); const j = i + d
-    if (j < 0 || j >= ids.length) return
+    const ids = list.map((x) => x.id)
+    const group = list.filter((x) => x.tier === p.tier && x.category === p.category)
+    const other = group[group.indexOf(p) + d]
+    if (!other) return
+    const i = ids.indexOf(p.id), j = ids.indexOf(other.id)
     ;[ids[i], ids[j]] = [ids[j], ids[i]]
     try { await api('/admin/providers/order', { body: { ids } }); reload() } catch (e) { toast(errorText(e, lang), 'error') }
   }
   const patch = async (p: ProviderInfo, body: Partial<ProviderInfo>) => { try { await api(`/admin/providers/${p.id}`, { method: 'PUT', body }); reload() } catch (e) { toast(errorText(e, lang), 'error') } }
 
   const off = list?.filter((p) => p.autoOffAt) ?? []
+  const [tierView, setTierView] = useState<'all' | ProviderTier>('all')
+  const [catView, setCatView] = useState<'all' | ProviderCategory>('all')
+  const shown = (list ?? []).filter((p) => (tierView === 'all' || p.tier === tierView) && (catView === 'all' || p.category === catView))
+  const order = new Map((list ?? []).map((p, i) => [p.id, i + 1]))
   return (
     <div className="space-y-4">
       {off.length > 0 && (
@@ -616,34 +629,56 @@ function ProvidersTab() {
           <p className="mt-0.5">{off.map((p) => `${p.name} (${p.autoOffReason})`).join(', ')}. {t('key মুছে ফেলা হয়নি — ঠিক হলে "চালু" করে দিন।', 'Keys were kept: turn it back on when fixed.')}</p>
         </div>
       )}
-      <Card title={t('AI সংযোগ', 'AI providers')} actions={<Button size="sm" variant="primary" icon={<Plus className="size-4" />} onClick={() => open({ kind: 'anthropic', name: 'Claude', model: MODEL_HINT.anthropic, vision: true, baseUrl: '', apiKey: '' })}>{t('AI যোগ করুন', 'Add AI')}</Button>}>
+      <Card title={t('AI সংযোগ', 'AI providers')} actions={<Button size="sm" variant="primary" icon={<Plus className="size-4" />} onClick={() => open({ kind: 'anthropic', name: 'Claude', model: MODEL_HINT.anthropic, vision: true, baseUrl: '', apiKey: '', tier: tierView === 'paid' ? 'paid' : 'free', category: catView === 'all' ? 'text' : catView })}>{t('AI যোগ করুন', 'Add AI')}</Button>}>
         {!list ? <div className="grid place-items-center py-10"><Spinner /></div> : list.length === 0 ? (
           <Empty icon={<Bot className="size-5" />} title={t('এখনো কোনো AI যুক্ত নেই', 'No AI added yet')} text={t('Claude, OpenAI, Gemini বা যেকোনো OpenAI-সামঞ্জস্যপূর্ণ সার্ভিসের API key দিয়ে যুক্ত করুন। key সার্ভারে এনক্রিপ্ট করে রাখা হয়।', 'Add one with an API key from Claude, OpenAI, Gemini or any OpenAI-compatible service. Keys are stored encrypted on the server.')} />
-        ) : (
-          <ul className="divide-y divide-slate-100 dark:divide-slate-800">
-            {list.map((p, i) => (
-              <li key={p.id} className={cx('flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3', !p.enabled && 'opacity-60')}>
-                <span className="grid size-7 shrink-0 place-items-center rounded-md bg-slate-100 text-sm font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">{uiNum(i + 1)}</span>
-                <div className="min-w-0 flex-1 basis-48">
-                  <p className="flex flex-wrap items-center gap-1.5 font-medium">{p.name}{p.isDefault && <Badge color="brand"><Star className="size-3" />{t('ডিফল্ট', 'Default')}</Badge>}{p.vision && <Badge>{t('ছবি পড়ে', 'Reads images')}</Badge>}{!p.hasKey && <Badge color="amber">{t('key নেই', 'No key')}</Badge>}{p.autoOffAt && <Badge color="red">{t('অটো বন্ধ', 'Auto-off')}: {p.autoOffReason}</Badge>}</p>
-                  <p className="break-all text-sm text-slate-500">{KIND_LABEL[p.kind]} · <code className="text-xs">{p.model}</code>{p.baseUrl && <> · <span className="text-xs">{p.baseUrl}</span></>}</p>
+        ) : (<>
+          {/* admin-only organising: free and paid keys, each grouped by what the model is for */}
+          <div className="flex flex-wrap gap-2 border-b border-slate-100 px-4 py-3 dark:border-slate-800">
+            {(['all', 'free', 'paid'] as const).map((k) => (
+              <Button key={k} size="sm" variant={tierView === k ? 'primary' : 'secondary'} onClick={() => setTierView(k)}>
+                {k === 'all' ? t('সব', 'All') : k === 'free' ? t('ফ্রি', 'Free') : t('পেইড', 'Paid')} ({uiNum(k === 'all' ? list.length : list.filter((p) => p.tier === k).length)})
+              </Button>))}
+            <Select aria-label={t('কাজের ধরন', 'Task')} className="!w-auto" value={catView} onChange={(e) => setCatView(e.target.value as typeof catView)}>
+              <option value="all">{t('সব ধরনের কাজ', 'All tasks')}</option>
+              {PROVIDER_CATEGORIES.map((c) => <option key={c} value={c}>{L(CAT_LABEL[c])}</option>)}
+            </Select>
+          </div>
+          {(['free', 'paid'] as const).filter((tier) => shown.some((p) => p.tier === tier)).map((tier) => (
+            <section key={tier}>
+              <h3 className="bg-slate-50 px-4 py-2 text-sm font-semibold dark:bg-slate-800/50">{tier === 'free' ? t('ফ্রি API', 'Free APIs') : t('পেইড API', 'Paid APIs')}</h3>
+              {PROVIDER_CATEGORIES.filter((c) => shown.some((p) => p.tier === tier && p.category === c)).map((c) => (
+                <div key={c}>
+                  <p className="px-4 pt-3 text-xs font-medium uppercase tracking-wide text-slate-500">{L(CAT_LABEL[c])} · {uiNum(shown.filter((p) => p.tier === tier && p.category === c).length)}</p>
+                  <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {shown.filter((p) => p.tier === tier && p.category === c).map((p) => (
+                    <li key={p.id} className={cx('flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3', !p.enabled && 'opacity-60')}>
+                      <span className="grid size-7 shrink-0 place-items-center rounded-md bg-slate-100 text-sm font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">{uiNum(order.get(p.id) ?? 0)}</span>
+                      <div className="min-w-0 flex-1 basis-48">
+                        <p className="flex flex-wrap items-center gap-1.5 font-medium">{p.name}{p.isDefault && <Badge color="brand"><Star className="size-3" />{t('ডিফল্ট', 'Default')}</Badge>}<Badge color={p.tier === 'paid' ? 'amber' : 'green'}>{p.tier === 'paid' ? t('পেইড', 'Paid') : t('ফ্রি', 'Free')}</Badge>{p.vision && <Badge>{t('ছবি পড়ে', 'Reads images')}</Badge>}{!p.hasKey && <Badge color="amber">{t('key নেই', 'No key')}</Badge>}{p.autoOffAt && <Badge color="red">{t('অটো বন্ধ', 'Auto-off')}: {p.autoOffReason}</Badge>}</p>
+                        <p className="break-all text-sm text-slate-500">{KIND_LABEL[p.kind]} · <code className="text-xs">{p.model}</code>{p.baseUrl && <> · <span className="text-xs">{p.baseUrl}</span></>}</p>
+                      </div>
+                      {/* actions: own row on phones */}
+                      <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto">
+                        <IconButton label={t('উপরে', 'Up')} onClick={() => move(p, -1)}><ChevronUp className="size-4" /></IconButton>
+                        <IconButton label={t('নিচে', 'Down')} onClick={() => move(p, 1)}><ChevronDown className="size-4" /></IconButton>
+                        <Switch checked={p.enabled} onChange={(v) => patch(p, { enabled: v })} label={p.enabled ? t('চালু', 'On') : t('বন্ধ', 'Off')} />
+                        {!p.isDefault && <Button size="sm" variant="ghost" onClick={() => patch(p, { isDefault: true })}>{t('ডিফল্ট করুন', 'Make default')}</Button>}
+                        <Button size="sm" icon={<PlugZap className="size-4" />} loading={busy === `test${p.id}`} onClick={() => test(p)}>{t('পরীক্ষা', 'Test')}</Button>
+                        <span className="ml-auto flex sm:ml-0">
+                          <IconButton label={t('এডিট', 'Edit')} onClick={() => open({ ...p, apiKey: '' })}><Pencil className="size-4" /></IconButton>
+                          <IconButton label={t('মুছুন', 'Delete')} className="hover:!text-red-600" onClick={() => setDel(p)}><Trash2 className="size-4" /></IconButton>
+                        </span>
+                      </div>
+                    </li>
+                    ))}
+                  </ul>
                 </div>
-                {/* actions: own row on phones */}
-                <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto">
-                  <IconButton label={t('উপরে', 'Up')} onClick={() => move(i, -1)}><ChevronUp className="size-4" /></IconButton>
-                  <IconButton label={t('নিচে', 'Down')} onClick={() => move(i, 1)}><ChevronDown className="size-4" /></IconButton>
-                  <Switch checked={p.enabled} onChange={(v) => patch(p, { enabled: v })} label={p.enabled ? t('চালু', 'On') : t('বন্ধ', 'Off')} />
-                  {!p.isDefault && <Button size="sm" variant="ghost" onClick={() => patch(p, { isDefault: true })}>{t('ডিফল্ট করুন', 'Make default')}</Button>}
-                  <Button size="sm" icon={<PlugZap className="size-4" />} loading={busy === `test${p.id}`} onClick={() => test(p)}>{t('পরীক্ষা', 'Test')}</Button>
-                  <span className="ml-auto flex sm:ml-0">
-                    <IconButton label={t('এডিট', 'Edit')} onClick={() => open({ ...p, apiKey: '' })}><Pencil className="size-4" /></IconButton>
-                    <IconButton label={t('মুছুন', 'Delete')} className="hover:!text-red-600" onClick={() => setDel(p)}><Trash2 className="size-4" /></IconButton>
-                  </span>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
+              ))}
+            </section>
+          ))}
+          {shown.length === 0 && <p className="py-8 text-center text-sm text-slate-500">{t('এই ভাগে কোনো AI নেই', 'No AI in this group')}</p>}
+        </>)}
       </Card>
       <p className="text-sm text-slate-500">{t('নিজে থেকে মডেল বদল: প্রথমে ডিফল্ট, তারপর এই ক্রমে চেষ্টা হয়। কোনো মডেল ব্যস্ত বা বন্ধ থাকলে কয়েক মিনিট বিশ্রামে যায় আর পরেরটা কাজটা করে। ↑↓ দিয়ে ক্রম বদলান।', 'Automatic switching: the default is tried first, then this order. A busy or failing model rests for a few minutes and the next one does the job. Use ↑↓ to change the order.')}</p>
       <p className="text-sm text-slate-500">{t('যেকোনো AI যুক্ত করলেও সে "AI মেমোরি"-র নিয়ম, নমুনা ও সংশোধন মেনে প্রশ্ন বানাবে — তাই কাজের ধরন ভুলবে না।', 'Every AI you add follows the rules, samples and corrections in "AI memory", so the way of working is never lost.')}</p>
@@ -667,6 +702,11 @@ function ProvidersTab() {
                 <Button icon={<RefreshCw className="size-4" />} loading={busy === 'models'} onClick={fetchModels}>{t('তালিকা', 'List')}</Button>
               </div>)}</Field>
             {models.length > 0 && <p className="text-xs text-slate-500">{t(`${uiNum(models.length)}টি মডেল পাওয়া গেছে — ঘরে লিখতে শুরু করলে তালিকা দেখাবে।`, `${models.length} models found — start typing to see them.`)}</p>}
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={t('ফ্রি না পেইড', 'Free or paid')}>{(id) => <Select id={id} value={form.tier ?? 'free'} onChange={(e) => setForm({ ...form, tier: e.target.value as ProviderTier })}><option value="free">{t('ফ্রি', 'Free')}</option><option value="paid">{t('পেইড', 'Paid')}</option></Select>}</Field>
+              <Field label={t('কাজের ধরন', 'Task')}>{(id) => <Select id={id} value={form.category ?? 'text'} onChange={(e) => setForm({ ...form, category: e.target.value as ProviderCategory })}>{PROVIDER_CATEGORIES.map((c) => <option key={c} value={c}>{L(CAT_LABEL[c])}</option>)}</Select>}</Field>
+            </div>
+            <p className="-mt-1 text-xs text-slate-500">{t('শুধু অ্যাডমিন প্যানেলে সাজিয়ে রাখার জন্য। শিক্ষকদের ব্যবহারের সীমা বদলায় না।', 'Only for organising the admin panel. Teacher limits do not change.')}</p>
             <Switch checked={form.vision !== false} onChange={(v) => setForm({ ...form, vision: v })} label={t('ছবি পড়তে পারে', 'Can read images')} description={t('ছবি বিশ্লেষণে লাগবে', 'Needed for photo analysis')} />
           </div>
         </Modal>

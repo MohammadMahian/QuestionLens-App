@@ -231,6 +231,10 @@ if (!(db.prepare('PRAGMA table_info(memory_examples)').all() as { name: string }
       db.exec('COMMIT')
     } catch (e) { db.exec('ROLLBACK'); throw e } finally { db.exec('PRAGMA foreign_keys = ON') }
   }
+  // AI providers: free or paid key, and what each is for (admin grouping only)
+  const pcols = new Set((db.prepare('PRAGMA table_info(providers)').all() as { name: string }[]).map((c) => c.name))
+  if (!pcols.has('tier')) db.exec(`ALTER TABLE providers ADD COLUMN tier TEXT NOT NULL DEFAULT 'free';
+      ALTER TABLE providers ADD COLUMN category TEXT NOT NULL DEFAULT 'text';`)
   // indexes for the lists and checks that run often
   db.exec(`CREATE INDEX IF NOT EXISTS ai_usage_provider_time ON ai_usage(provider_id, created_at);
     CREATE INDEX IF NOT EXISTS papers_owner ON papers(owner_id);

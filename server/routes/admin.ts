@@ -2,7 +2,8 @@
 import { Router } from 'express'
 import { db, getSetting, sampleKey, setSetting } from '../db.ts'
 import { requireUser, requireAdmin, hashPassword, encrypt, decrypt } from '../auth.ts'
-import { callAi, listModels, AiError } from '../ai/providers.ts'
+import { callAi, listModels, AiError, redactSecrets } from '../ai/providers.ts'
+import { PROVIDER_CATEGORIES } from '../../shared/types.ts'
 import type { ProviderInfo, MemoryRule, MemoryExample, MemoryCorrection, Question } from '../../shared/types.ts'
 import { modelReport } from '../ai/health.ts'
 import { extendPlan, extendPackage, addCredits, packages, retiredPackages, creditPacks, cleanPackages, cleanPacks, savePackages, startOfDay, asciiDigits, PLAN_MONTHS } from '../plan.ts'
@@ -101,8 +102,10 @@ admin.delete('/users/:id', (req, res) => {
 })
 
 // ---------- AI providers ----------
-interface PRow { id: number; name: string; kind: ProviderInfo['kind']; base_url: string; api_key_enc: string; model: string; vision: number; enabled: number; is_default: number; auto_off_at?: number | null; auto_off_reason?: string }
-const toInfo = (r: PRow): ProviderInfo => ({ id: r.id, name: r.name, kind: r.kind, baseUrl: r.base_url, model: r.model, vision: !!r.vision, enabled: !!r.enabled, isDefault: !!r.is_default, hasKey: !!r.api_key_enc, autoOffAt: r.enabled ? null : r.auto_off_at ?? null, autoOffReason: r.auto_off_reason ?? '' })
+interface PRow { id: number; name: string; kind: ProviderInfo['kind']; base_url: string; api_key_enc: string; model: string; vision: number; enabled: number; is_default: number; auto_off_at?: number | null; auto_off_reason?: string; tier: string; category: string }
+const tierOf = (v: unknown, d = 'free') => (v === 'free' || v === 'paid' ? v : d)
+const catOf = (v: unknown, d = 'text') => ((PROVIDER_CATEGORIES as readonly string[]).includes(String(v)) ? String(v) : d)
+const toInfo = (r: PRow): ProviderInfo => ({ id: r.id, name: r.name, kind: r.kind, baseUrl: r.base_url, model: r.model, vision: !!r.vision, enabled: !!r.enabled, isDefault: !!r.is_default, hasKey: !!r.api_key_enc, autoOffAt: r.enabled ? null : r.auto_off_at ?? null, autoOffReason: r.auto_off_reason ?? '', tier: tierOf(r.tier) as ProviderInfo['tier'], category: catOf(r.category) as ProviderInfo['category'] })
 const getP = (id: number) => db.prepare('SELECT * FROM providers WHERE id = ?').get(id) as unknown as PRow | undefined
 
 admin.get('/providers', (_req, res) => {
@@ -113,17 +116,22 @@ admin.post('/providers', (req, res) => {
   const b = req.body ?? {}
   if (!b.name || !b.model || !['anthropic', 'openai', 'gemini', 'custom'].includes(b.kind)) return fail(res, 'invalid')
   if (b.kind === 'custom' && !b.baseUrl) return fail(res, 'base_url')
+  if (b.baseUrl && !/^https?:\/\//i.test(String(b.baseUrl))) return fail(res, 'base_url')
   const first = (db.prepare('SELECT COUNT(*) n FROM providers').get() as { n: number }).n === 0
-  const r = db.prepare('INSERT INTO providers(name, kind, base_url, api_key_enc, model, vision, enabled, is_default, created_at) VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?)')
-    .run(String(b.name), b.kind, String(b.baseUrl ?? ''), encrypt(String(b.apiKey ?? '')), String(b.model), b.vision === false ? 0 : 1, first ? 1 : 0, now())
+  const r = db.prepare('INSERT INTO providers(name, kind, base_url, api_key_enc, model, vision, enabled, is_default, created_at, tier, category, priority) VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, (SELECT COALESCE(MAX(priority), 0) + 1 FROM providers))')
+    .run(String(b.name).slice(0, 80), b.kind, String(b.baseUrl ?? '').slice(0, 300), encrypt(String(b.apiKey ?? '')), String(b.model).slice(0, 120), b.vision === false ? 0 : 1, first ? 1 : 0, now(), tierOf(b.tier), catOf(b.category))
   res.json({ id: Number(r.lastInsertRowid) })
 })
 
 admin.put('/providers/:id', (req, res) => {
   const p = getP(Number(req.params.id)); if (!p) return fail(res, 'not_found', 404)
   const b = req.body ?? {}
+  if (b.baseUrl && !/^https?:\/\//i.test(String(b.baseUrl))) return fail(res, 'base_url')
+  // a saved key goes only to its own address: moving it to a new address needs the key typed again
+  if (b.baseUrl !== undefined && String(b.baseUrl) !== p.base_url && !b.apiKey && p.api_key_enc) return void res.status(400).json({ error: 'invalid', message: 'নতুন ঠিকানার জন্য API key আবার দিন' })
+  db.prepare('UPDATE providers SET tier = ?, category = ? WHERE id = ?').run(tierOf(b.tier, p.tier), catOf(b.category, p.category), p.id)
   db.prepare('UPDATE providers SET name = ?, base_url = ?, model = ?, vision = ?, enabled = ?, api_key_enc = ? WHERE id = ?')
-    .run(b.name ?? p.name, b.baseUrl ?? p.base_url, b.model ?? p.model, b.vision === undefined ? p.vision : b.vision ? 1 : 0, b.enabled === undefined ? p.enabled : b.enabled ? 1 : 0,
+    .run(String(b.name ?? p.name).slice(0, 80), String(b.baseUrl ?? p.base_url).slice(0, 300), String(b.model ?? p.model).slice(0, 120), b.vision === undefined ? p.vision : b.vision ? 1 : 0, b.enabled === undefined ? p.enabled : b.enabled ? 1 : 0,
       b.apiKey ? encrypt(String(b.apiKey)) : p.api_key_enc, p.id)
   if (b.enabled === true && !p.enabled) db.prepare('UPDATE providers SET auto_off_at = NULL, auto_off_reason = \'\', stats_from = ? WHERE id = ?').run(now(), p.id)
   if (b.isDefault) {
@@ -160,7 +168,7 @@ admin.post('/providers/models', async (req, res) => {
       apiKey: b.apiKey || (p ? decrypt(p.api_key_enc) : ''), model: '',
     })
     res.json({ models })
-  } catch (e) { res.status(502).json({ error: (e as AiError).code, message: (e as Error).message }) }
+  } catch (e) { res.status(502).json({ error: (e as AiError).code, message: redactSecrets((e as Error).message, String(req.body?.apiKey ?? ''), String(req.body?.baseUrl ?? '')) }) }
 })
 
 admin.post('/providers/:id/test', async (req, res) => {
@@ -170,7 +178,7 @@ admin.post('/providers/:id/test', async (req, res) => {
     await callAi({ kind: p.kind, baseUrl: p.base_url, apiKey: decrypt(p.api_key_enc), model: p.model },
       { system: 'শুধু JSON দাও।', text: 'একটি সহজ বহুনির্বাচনি প্রশ্ন দাও: ২ + ২ = কত? difficulty "easy"।', images: [] })
     res.json({ ok: true, ms: now() - started })
-  } catch (e) { res.json({ ok: false, error: (e as AiError).code, message: (e as Error).message }) }
+  } catch (e) { res.json({ ok: false, error: (e as AiError).code, message: redactSecrets((e as Error).message, decrypt(p.api_key_enc), p.base_url) }) }
 })
 
 // ---------- taxonomy ----------
