@@ -43,6 +43,8 @@ export interface User {
   planUntil?: number | null
   /** the email address was confirmed with a code sent to it */
   emailVerified?: boolean
+  /** when the profile picture last changed (also its cache key); null when there is none */
+  avatarAt?: number | null
 }
 
 export type ProviderKind = 'anthropic' | 'openai' | 'gemini' | 'custom'

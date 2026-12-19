@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { ScanLine, Sparkles, Library, FileText, LifeBuoy, LogOut, UserRound, MessageSquareWarning, Crown } from 'lucide-react'
+import { ScanLine, Sparkles, Library, FileText, LifeBuoy, LogOut, MessageSquareWarning, Crown } from 'lucide-react'
 import { useAuth } from './store/auth.ts'
 import { useT, useUi, uiNum } from './store/ui.ts'
 import { usePaper } from './store/paper.ts'
@@ -13,6 +13,7 @@ import { FeedbackPage } from './pages/Feedback.tsx'
 import { AdminApp } from './AdminApp.tsx'
 import { LangToggle, ThemeToggle } from './components/Toggles.tsx'
 import { AccountPage } from './pages/Account.tsx'
+import { Avatar } from './components/Avatar.tsx'
 import { PlansPage } from './pages/Plans.tsx'
 
 export type Page = 'create' | 'bank' | 'paper' | 'plans' | 'help' | 'feedback' | 'account'
@@ -93,7 +94,7 @@ function Shell() {
             <ThemeToggle />
             <button onClick={() => setPage('account')} title={t('অ্যাকাউন্ট ও প্রতিষ্ঠান', 'Account & institution')}
               className={cx('flex h-10 items-center gap-2 rounded-lg px-2.5 text-sm hover:bg-slate-100 sm:h-8 sm:px-2 dark:hover:bg-slate-800', page === 'account' && 'bg-slate-100 dark:bg-slate-800')}>
-              <UserRound className="size-5 text-slate-500" /><span className="hidden max-w-32 truncate lg:inline">{user.name}</span>
+              <Avatar user={user} className="size-7" iconClass="size-5" /><span className="hidden max-w-32 truncate lg:inline">{user.name}</span>
             </button>
             {/* phones: log out lives on the account page, away from the account button */}
             <IconButton label={t('লগ আউট', 'Log out')} className="max-sm:!hidden" onClick={() => useAuth.getState().logout()}><LogOut className="size-4.5" /></IconButton>

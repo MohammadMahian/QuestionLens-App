@@ -19,7 +19,7 @@ export function BankPage() {
   const lang = useUi((s) => s.lang)
   const user = useAuth((s) => s.user)!
   const tax = useAuth((s) => s.taxonomy)
-  const [scope, setScope] = useState<'mine' | 'shared'>('mine')
+  const [scope, setScope] = useState<'bank' | 'mine' | 'shared'>('bank')
   const [list, setList] = useState<BankQ[] | null>(null)
   const [q, setQ] = useState('')
   const [showFilters, setShowFilters] = useState(false)
@@ -84,7 +84,7 @@ export function BankPage() {
       if (!Array.isArray(qs) || !qs.every((x) => x && typeof x.stem === 'string' && x.type)) throw new Error('bad')
       // importing the same file twice must not double the bank: skip questions already there
       const key = (x: Question) => x.type + '|' + x.stem.replace(/\s+/g, ' ').trim()
-      const have = new Set((list ?? []).filter((x) => !x.shared || scope === 'mine').map(key))
+      const have = new Set((list ?? []).filter((x) => x.ownerId === user.id).map(key))
       const fresh = qs.filter((x) => !have.has(key(x)))
       if (fresh.length) await api('/questions', { body: { questions: fresh.map((x) => ({ ...x, id: uid(), aiOriginal: undefined })) } })
       const skipped = qs.length - fresh.length
@@ -98,9 +98,13 @@ export function BankPage() {
   const nFilters = [fClass, fSubject, fType, fDiff !== 'any'].filter(Boolean).length
   const selActions = <>
     <Button size="sm" variant="primary" icon={<FileText className="size-4" />} disabled={!selected.length} onClick={toPaper}>{t('প্রশ্নপত্রে যোগ', 'Add to paper')}</Button>
-    <Button size="sm" icon={<Share2 className="size-4" />} disabled={!mineSelected.length} onClick={() => share(true)}>{t('শেয়ার', 'Share')}</Button>
-    <Button size="sm" icon={<Lock className="size-4" />} disabled={!mineSelected.length} onClick={() => share(false)}>{t('ব্যক্তিগত', 'Private')}</Button>
-    <Button size="sm" variant="ghost" className="hover:!text-red-600" icon={<Trash2 className="size-4" />} disabled={!mineSelected.length} onClick={() => setConfirmDel(true)}>{t('মুছুন', 'Delete')}</Button>
+    {/* sharing and deleting work on the teacher's own questions only; others' are just used */}
+    {mineSelected.length > 0 && <>
+      <Button size="sm" icon={<Share2 className="size-4" />} onClick={() => share(true)}>{t('শেয়ার', 'Share')}</Button>
+      <Button size="sm" icon={<Lock className="size-4" />} onClick={() => share(false)}>{t('ব্যক্তিগত', 'Private')}</Button>
+      <Button size="sm" variant="ghost" className="hover:!text-red-600" icon={<Trash2 className="size-4" />} onClick={() => setConfirmDel(true)}>
+        {mineSelected.length < selected.length ? t(`নিজের ${uiNum(mineSelected.length)}টি মুছুন`, `Delete my ${mineSelected.length}`) : t('মুছুন', 'Delete')}</Button>
+    </>}
   </>
 
   return (
@@ -111,6 +115,7 @@ export function BankPage() {
           <p className="text-slate-500">{t('নিজের ও শেয়ার করা প্রশ্ন খুঁজুন, বাছাই করে প্রশ্নপত্রে যোগ করুন।', 'Find your own and shared questions, pick some and add them to a paper.')}</p>
         </div>
         <Segmented label={t('কোন প্রশ্ন', 'Which questions')} value={scope} onChange={setScope} options={[
+          { value: 'bank', label: t('সব', 'All') },
           { value: 'mine', label: t('আমার', 'Mine') },
           { value: 'shared', label: t('শেয়ার করা', 'Shared') },
         ]} />

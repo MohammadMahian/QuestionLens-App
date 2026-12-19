@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { KeyRound, UserRound, LogOut, Crown, Share2, MonitorSmartphone, Trash2, Pencil, Check, Copy } from 'lucide-react'
+import { KeyRound, LogOut, Crown, Share2, MonitorSmartphone, Trash2, Pencil, Check, Copy } from 'lucide-react'
 import { useAuth } from '../store/auth.ts'
 import { EmailVerify } from '../components/EmailVerify.tsx'
+import { Avatar, squarePicture } from '../components/Avatar.tsx'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { api, errorText } from '../lib/api.ts'
 import { Badge, Button, Card, Field, Input, Modal, Segmented, Switch, toast, cx } from '../components/ui.tsx'
@@ -82,13 +83,30 @@ function ProfileCard() {
     } catch (err) { toast(errorText(err, lang), 'error') } finally { setBusy(false) }
   }
 
+  const [busyPic, setBusyPic] = useState(false)
+  const setPicture = async (file: File | null) => {
+    setBusyPic(true)
+    try {
+      const image = file ? await squarePicture(file) : ''
+      const { user: u } = await api<{ user: typeof user }>('/me/avatar', { method: 'PUT', body: { image } })
+      useAuth.setState({ user: u }); toast(file ? t('ছবি যোগ হয়েছে', 'Picture added') : t('ছবি সরানো হয়েছে', 'Picture removed'))
+    } catch (e) { toast(e instanceof Error && e.message === 'not_image' ? t('একটি ছবি ফাইল বাছুন', 'Pick a picture file') : errorText(e, lang), 'error') } finally { setBusyPic(false) }
+  }
   const row = (label: string, v: string) => (
     <div className="flex gap-3 py-1.5 text-sm"><span className="w-28 shrink-0 text-slate-500">{label}</span><span className="min-w-0 break-words">{v || <span className="text-slate-400">—</span>}</span></div>
   )
   return (
     <Card>
       <div className="flex flex-wrap items-center gap-4 p-5">
-        <span className="grid size-12 place-items-center rounded-full bg-brand-50 text-brand-600 dark:bg-brand-500/15"><UserRound className="size-6" /></span>
+        {/* profile picture: tap to add or change */}
+        <div className="flex flex-col items-center gap-1">
+          <label title={t('ছবি যোগ বা বদলান', 'Add or change picture')} className="group relative grid size-16 cursor-pointer place-items-center overflow-hidden rounded-full bg-brand-50 text-brand-600 ring-1 ring-slate-200 dark:bg-brand-500/15 dark:ring-slate-700">
+            <Avatar user={user} className="size-16" iconClass="size-8 !text-brand-600" />
+            <span className="absolute inset-x-0 bottom-0 bg-black/55 py-0.5 text-center text-[10px] text-white opacity-0 transition group-hover:opacity-100 max-sm:opacity-100">{busyPic ? '…' : t('ছবি', 'Photo')}</span>
+            <input type="file" accept="image/*" className="sr-only" disabled={busyPic} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) setPicture(f) }} />
+          </label>
+          {user.avatarAt && <button type="button" className="text-xs text-slate-500 hover:text-red-600" disabled={busyPic} onClick={() => setPicture(null)}>{t('ছবি সরান', 'Remove')}</button>}
+        </div>
         <div className="min-w-0">
           <p className="text-lg font-semibold">{user.name}</p>
           <p className="text-sm text-slate-500">@{user.username}</p>
@@ -259,12 +277,12 @@ export function BuyModal({ open, onClose, plan, offer: given, onDone }: { open: 
             <li>{t(`${method === 'bkash' ? 'bKash' : 'Nagad'} অ্যাপ থেকে নিচের নম্বরে `, `In the ${method === 'bkash' ? 'bKash' : 'Nagad'} app, send `)}<b>{price ? `৳${uiNum(price)}` : t('প্ল্যানের দাম', 'the plan price')}</b>{t(' "Send Money" করুন:', ' with "Send Money" to:')}
               <span className="ml-1 inline-flex items-center gap-1 font-mono font-semibold">{number}
                 <button type="button" title={t('কপি', 'Copy')} onClick={() => navigator.clipboard?.writeText(number).then(() => toast(t('নম্বর কপি হয়েছে', 'Number copied')))} className="text-slate-400 hover:text-slate-700"><Copy className="size-3.5" /></button></span></li>
-            <li>{t('পেমেন্টের পর পাওয়া ট্রানজেকশন আইডি (TrxID) নিচে দিন।', 'Enter the transaction ID (TrxID) you get after paying.')}</li>
+            <li>{t('যে নম্বর থেকে পাঠিয়েছেন তার শেষ ৪ সংখ্যা আর পেমেন্টের পর পাওয়া ট্রানজেকশন আইডি (TrxID) নিচে দিন।', 'Enter the last 4 digits of the number you paid from and the transaction ID (TrxID) you get after paying.')}</li>
             <li>{t('অ্যাডমিন যাচাই করে অনুমোদন দিলেই চালু হবে।', 'It starts once the admin checks and approves it.')}</li>
           </ol>
           {plan.payment.note && <p className="whitespace-pre-line text-sm text-slate-600 dark:text-slate-300">{plan.payment.note}</p>}
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={t('যে নম্বর থেকে পাঠিয়েছেন', 'Number you paid from')}>{(id) => <Input id={id} type="tel" value={sender} onChange={(e) => setSender(e.target.value)} placeholder="01XXXXXXXXX" required />}</Field>
+            <Field label={t('যে নম্বর থেকে পাঠিয়েছেন তার শেষ ৪ সংখ্যা', 'Last 4 digits of the number you paid from')}>{(id) => <Input id={id} type="text" inputMode="numeric" maxLength={4} pattern="[0-9০-৯]{4}" value={sender} onChange={(e) => setSender(e.target.value.replace(/[^0-9০-৯]/g, '').slice(0, 4))} placeholder={t('যেমন ৫৬৭৮', 'e.g. 5678')} required />}</Field>
             <Field label={t('ট্রানজেকশন আইডি (TrxID)', 'Transaction ID (TrxID)')}>{(id) => <Input id={id} value={trx} onChange={(e) => setTrx(e.target.value.toUpperCase())} autoCapitalize="characters" spellCheck={false} required className="font-mono" />}</Field>
           </div>
           <div className="flex justify-end gap-2">

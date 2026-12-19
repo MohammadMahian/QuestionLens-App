@@ -67,7 +67,7 @@ function Requests() {
                 <p className="flex flex-wrap items-center gap-2"><span className="font-medium">{s.user_name}</span><span className="text-sm text-slate-500">@{s.username}</span>
                   {s.status === 'pending' ? <Badge color="amber">{t('অপেক্ষমাণ', 'Pending')}</Badge> : s.status === 'approved' ? <Badge color="green">{t('অনুমোদিত', 'Approved')}</Badge> : <Badge color="red">{t('বাতিল', 'Rejected')}</Badge>}</p>
                 <p className="text-sm">{what(s)}{s.amount && <> · ৳{uiNum(s.amount)}</>} · {method(s.method)}</p>
-                <p className="text-sm text-slate-600 dark:text-slate-300">{t('পাঠিয়েছেন', 'From')} <span className="font-mono">{s.sender}</span> · TrxID <span className="select-all font-mono font-semibold">{s.trx_id}</span></p>
+                <p className="text-sm text-slate-600 dark:text-slate-300">{t('নম্বরের শেষ ৪ সংখ্যা', 'Number ending')} <span className="font-mono font-semibold">{s.sender.length > 4 ? s.sender : `…${s.sender}`}</span> · TrxID <span className="select-all font-mono font-semibold">{s.trx_id}</span></p>
                 <p className="text-xs text-slate-500">{fmtDate(s.created_at, lang)}{s.note && ` · ${s.note}`}</p>
               </div>
               {s.status === 'pending' && (

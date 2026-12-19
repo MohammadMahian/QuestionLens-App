@@ -22,6 +22,11 @@ export function normPhone(v: unknown): string | null {
   return /^01[3-9]\d{8}$/.test(s) ? s : null
 }
 const clean = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max)
+/** The last 4 digits of the number the money came from (a whole number is accepted too: its last 4 are kept). */
+export function lastFour(v: unknown): string | null {
+  const s = String(v ?? '').replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d))).replace(/[\s-]/g, '')
+  return /^\+?\d{4,13}$/.test(s) ? s.slice(-4) : null
+}
 
 // small in-memory throttle: `n` tries per key per window
 const hits = new Map<string, number[]>()
@@ -108,6 +113,37 @@ account.post('/password/reset', (req, res) => {
   db.prepare("UPDATE users SET email_verified = 1 WHERE id = ? AND email != ''").run(row.user_id)
   notifyPasswordChanged(db.prepare('SELECT name, email FROM users WHERE id = ?').get(row.user_id) as { name: string; email: string })
   res.json({ ok: true })
+})
+
+// ---------- profile picture ----------
+// The browser sends a small square picture (resized there). Only JPEG, PNG or WebP, checked by its first bytes.
+const IMG_MAGIC: [string, (b: Buffer) => boolean][] = [
+  ['image/jpeg', (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff],
+  ['image/png', (b) => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))],
+  ['image/webp', (b) => b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP'],
+]
+account.put('/me/avatar', requireUser, (req, res) => {
+  const raw = String(req.body?.image ?? '')
+  if (!raw) {
+    db.prepare('DELETE FROM avatars WHERE user_id = ?').run(req.user!.id)
+    return void res.json({ user: toUser(db.prepare('SELECT * FROM users WHERE id = ?').get(req.user!.id) as unknown as UserRow) })
+  }
+  const m = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(raw)
+  const buf = m ? Buffer.from(m[2], 'base64') : null
+  const mime = buf && IMG_MAGIC.find(([, ok]) => ok(buf))?.[0]
+  if (!buf || !mime || buf.length > 120_000) return void res.status(400).json(bad('ছবিটি নেওয়া যায়নি। অন্য একটি ছবি দিন (JPG বা PNG)।'))
+  db.prepare('INSERT INTO avatars(user_id, mime, data, updated_at) VALUES(?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET mime = excluded.mime, data = excluded.data, updated_at = excluded.updated_at')
+    .run(req.user!.id, mime, buf, Date.now())
+  res.json({ user: toUser(db.prepare('SELECT * FROM users WHERE id = ?').get(req.user!.id) as unknown as UserRow) })
+})
+// a teacher sees their own picture; the admin sees everyone's
+account.get('/avatar/:id', requireUser, (req, res) => {
+  const id = Number(req.params.id)
+  if (id !== req.user!.id && req.user!.role !== 'admin') return void res.status(404).end()
+  const a = db.prepare('SELECT mime, data FROM avatars WHERE user_id = ?').get(id) as { mime: string; data: Uint8Array } | undefined
+  if (!a) return void res.status(404).end()
+  res.set({ 'Content-Type': a.mime, 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'" })
+  res.end(Buffer.from(a.data))
 })
 
 // ---------- own profile ----------
@@ -226,7 +262,7 @@ account.post('/me/subscribe', requireUser, (req, res) => {
   const u = req.user!
   const kind = ['package', 'credits'].includes(String(req.body?.kind)) ? String(req.body.kind) : 'unlimited'
   const months = kind === 'credits' ? 0 : Number(req.body?.months), method = String(req.body?.method ?? '')
-  const trx = clean(req.body?.trxId, 30).toUpperCase(), sender = normPhone(req.body?.sender)
+  const trx = clean(req.body?.trxId, 30).toUpperCase(), sender = lastFour(req.body?.sender)
   // what is bought, as it is now (the admin may change prices or names later)
   let item = '', itemName = '', credits = 0, amount = prices()[String(months)] ?? ''
   if (kind === 'package') {
@@ -244,7 +280,7 @@ account.post('/me/subscribe', requireUser, (req, res) => {
   const run = activePackage(u.id)
   if (kind === 'package' && run && run.id !== item) return void res.status(409).json(bad(`আপনার "${run.name}" প্যাকেজ এখনো চলছে — মেয়াদ শেষ হলে অন্য প্যাকেজ নিন, বা এটির মেয়াদ বাড়ান`, 'package_running'))
   if (!['bkash', 'nagad'].includes(method)) return void res.status(400).json(bad('পেমেন্টের মাধ্যম বাছাই করুন'))
-  if (!sender) return void res.status(400).json(bad('যে নম্বর থেকে টাকা পাঠিয়েছেন সেটি সঠিকভাবে দিন'))
+  if (!sender) return void res.status(400).json(bad('যে নম্বর থেকে টাকা পাঠিয়েছেন তার শেষ ৪ সংখ্যা দিন'))
   if (!/^[A-Z0-9]{6,30}$/.test(trx)) return void res.status(400).json(bad('ট্রানজেকশন আইডি (TrxID) সঠিকভাবে দিন'))
   if (db.prepare("SELECT 1 FROM subscriptions WHERE user_id = ? AND status = 'pending'").get(u.id)) return void res.status(409).json(bad('আগের অনুরোধটি এখনো যাচাই হচ্ছে — অনুমোদনের পর নতুন অনুরোধ দিন', 'pending'))
   // a TrxID is used once, for ever. The one exception: the same teacher sends it again after the admin rejected it

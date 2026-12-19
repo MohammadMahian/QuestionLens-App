@@ -60,6 +60,7 @@ export const toUser = (r: UserRow): User => ({
   id: r.id, username: r.username, name: r.name, role: r.role, active: !!r.active, dailyAiLimit: r.daily_ai_limit,
   phone: r.phone ?? '', email: r.email ?? '', autoShare: r.auto_share !== 0, plan: planOf(r), planKind: (r.plan_kind ?? 'free') as PlanKind, planUntil: r.plan_until ?? null,
   emailVerified: !!r.email && r.email_verified === 1,
+  avatarAt: (db.prepare('SELECT updated_at FROM avatars WHERE user_id = ?').get(r.id) as { updated_at: number } | undefined)?.updated_at ?? null,
 })
 
 /** Ends every session of a user (password change, reset, "log out everywhere"), except `keep`. */

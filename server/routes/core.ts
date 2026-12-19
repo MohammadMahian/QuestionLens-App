@@ -93,8 +93,10 @@ interface QRow { id: string; owner_id: number; shared: number; data: string; own
 const rowToQ = (r: QRow) => ({ ...(JSON.parse(r.data) as Question), ownerId: r.owner_id, ownerName: r.owner_name, shared: !!r.shared })
 
 core.get('/questions', requireUser, (req, res) => {
-  const scope = req.query.scope === 'shared' ? 'shared' : req.query.scope === 'all' && req.user!.role === 'admin' ? 'all' : 'mine'
-  const where = scope === 'mine' ? 'q.owner_id = ?' : scope === 'shared' ? '(q.shared = 1 AND q.owner_id != ?)' : '?'
+  // bank: the teacher's own questions plus every question other teachers shared
+  const s = String(req.query.scope ?? '')
+  const scope = s === 'shared' || s === 'mine' || s === 'bank' ? s : s === 'all' && req.user!.role === 'admin' ? 'all' : 'bank'
+  const where = scope === 'mine' ? 'q.owner_id = ?' : scope === 'shared' ? '(q.shared = 1 AND q.owner_id != ?)' : scope === 'bank' ? '(q.owner_id = ? OR q.shared = 1)' : '?'
   const sql = `SELECT q.*, u.name owner_name FROM questions q JOIN users u ON u.id = q.owner_id WHERE ${where} ORDER BY q.updated_at DESC`
   const rows = db.prepare(sql).all(scope === 'all' ? 1 : req.user!.id) as unknown as QRow[]
   res.json(rows.map(rowToQ))

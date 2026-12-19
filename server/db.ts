@@ -126,6 +126,11 @@ if (!(db.prepare('PRAGMA table_info(memory_examples)').all() as { name: string }
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS memory_examples_qkey ON memory_examples(qkey)')
 }
 
+// Profile pictures: kept in their own table so loading a user never drags the picture along
+db.exec(`CREATE TABLE IF NOT EXISTS avatars (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  mime TEXT NOT NULL, data BLOB NOT NULL, updated_at INTEGER NOT NULL)`)
+
 // Accounts and plans (added for self sign-up). Teachers the admin made before this keep
 // unlimited use, so nothing changes for them; new sign-ups start on the free plan.
 {
