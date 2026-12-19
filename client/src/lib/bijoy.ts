@@ -31,7 +31,7 @@ const CONJ: Record<string, string> = {
 const CONJ_KEYS = Object.keys(CONJ).sort((a, b) => b.length - a.length)
 
 // Phala (second member) forms
-const PHALA: Record<string, string> = { 'য': '¨', 'র': 'Ö', 'ব': '¡', 'ল': '¬', 'ন': 'œ', 'ম': '¥' }
+const PHALA: Record<string, string> = { 'য': '¨', 'র': 'Ö', 'ব': '¡', 'ল': '¬', 'ন': 'œ', 'ম': '¥', 'ণ': 'è' } // ণ-ফলা: তীক্ষ্ণ, বিষণ্ণ, অপরাহ্ণ
 const TALL_RA = new Set(['ট', 'ঠ', 'ড', 'ঢ', 'দ']) // use ª for র-ফলা under these
 
 const PRE: Record<string, string> = { 'ি': 'w', 'ে': '‡', 'ৈ': '‰' }

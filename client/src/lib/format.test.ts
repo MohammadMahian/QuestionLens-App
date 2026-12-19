@@ -60,3 +60,12 @@ describe('bnDigits (non-mixed)', () => {
     expect(boardText('Write 5 sentences.', false)).toBe('Write 5 sentences.')
   })
 })
+
+describe('ণ-ফলা in SutonnyMJ', () => {
+  it('uses the ণ-ফলা glyph instead of a broken hasanta', () => {
+    expect(unicodeToBijoy('তীক্ষ্ণ')).toBe('Zx¶è')
+    expect(unicodeToBijoy('বিষণ্ণ')).toBe('welYè')
+    expect(unicodeToBijoy('অপরাহ্ণ')).toBe('Acivnè')
+    expect(unicodeToBijoy('দৈর্ঘ্য')).not.toContain('&')
+  })
+})
