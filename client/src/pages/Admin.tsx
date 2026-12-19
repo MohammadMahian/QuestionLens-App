@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { EmailVerify } from '../components/EmailVerify.tsx'
-import { LayoutDashboard, Users, Bot, Brain, ListTree, Activity, Plus, Trash2, Pencil, PlugZap, Star, Download, Upload, Check, RefreshCw, Sigma, ChevronRight, ShieldCheck, LogOut, UserRound, Library, Search, ChevronUp, ChevronDown, MessageSquareWarning, Menu, KeyRound, Copy, Eye, EyeOff, Crown } from 'lucide-react'
+import { LayoutDashboard, Bell, Users, Bot, Brain, ListTree, Activity, Plus, Trash2, Pencil, PlugZap, Star, Download, Upload, Check, RefreshCw, Sigma, ChevronRight, ShieldCheck, LogOut, UserRound, Library, Search, ChevronUp, ChevronDown, MessageSquareWarning, Menu, KeyRound, Copy, Eye, EyeOff, Crown } from 'lucide-react'
 import { PlansTab } from './AdminPlans.tsx'
-import { AdminNotices } from '../components/AdminNotices.tsx'
+import { AdminNotices, NoticesPage } from '../components/AdminNotices.tsx'
 import { Q_TYPES, PROVIDER_CATEGORIES, type ProviderTier, type ProviderCategory, type Question, type MemoryCorrection, type MemoryExample, type MemoryRule, type ProviderInfo, type ProviderKind, type TaxonomyItem, type Role } from '../../../shared/types.ts'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { useAuth, isMixedSubject } from '../store/auth.ts'
@@ -14,7 +14,7 @@ import { typeLabel } from '../lib/labels.ts'
 import { download, BN_LETTERS, fmtDate } from '../lib/util.ts'
 import { KIND_LABEL as FB_KIND, STATUS_COLOR, STATUS_LABEL, type Feedback, type FeedbackStatus } from '../lib/feedback.ts'
 
-type Tab = 'dash' | 'users' | 'plans' | 'questions' | 'ai' | 'memory' | 'taxonomy' | 'usage' | 'feedback'
+type Tab = 'dash' | 'notices' | 'users' | 'plans' | 'questions' | 'ai' | 'memory' | 'taxonomy' | 'usage' | 'feedback'
 
 function useLoad<T>(path: string) {
   const lang = useUi((s) => s.lang)
@@ -24,9 +24,9 @@ function useLoad<T>(path: string) {
   return [data, load] as const
 }
 
-const TABS: Tab[] = ['dash', 'users', 'plans', 'questions', 'ai', 'memory', 'taxonomy', 'usage', 'feedback']
+const TABS: Tab[] = ['dash', 'notices', 'users', 'plans', 'questions', 'ai', 'memory', 'taxonomy', 'usage', 'feedback']
 function useTab(): [Tab, (t: Tab) => void] {
-  const read = () => { const h = location.hash.replace('#/', '') as Tab; return TABS.includes(h) ? h : 'dash' }
+  const read = () => { const h = location.hash.replace('#/', '').split('/')[0] as Tab; return TABS.includes(h) ? h : 'dash' }
   const [tab, setTab] = useState<Tab>(read)
   useEffect(() => {
     const on = () => setTab(read())
@@ -42,9 +42,10 @@ export function AdminPage() {
   const user = useAuth((s) => s.user)!
   const [tab, setTab] = useTab()
   const lang = useUi((st) => st.lang)
-  const SHORT: Record<Tab, [string, string]> = { dash: ['হোম', 'Home'], users: ['ব্যবহারকারী', 'Users'], plans: ['সাবস্ক্রিপশন', 'Plans'], questions: ['প্রশ্ন', 'Questions'], ai: ['AI', 'AI'], memory: ['মেমোরি', 'Memory'], taxonomy: ['বিষয়', 'Subjects'], usage: ['ব্যবহার', 'Usage'], feedback: ['মতামত', 'Feedback'] }
+  const SHORT: Record<Tab, [string, string]> = { dash: ['হোম', 'Home'], notices: ['নোটিফিকেশন', 'Alerts'], users: ['ব্যবহারকারী', 'Users'], plans: ['সাবস্ক্রিপশন', 'Plans'], questions: ['প্রশ্ন', 'Questions'], ai: ['AI', 'AI'], memory: ['মেমোরি', 'Memory'], taxonomy: ['বিষয়', 'Subjects'], usage: ['ব্যবহার', 'Usage'], feedback: ['মতামত', 'Feedback'] }
   const tabs: { id: Tab; icon: ReactNode; label: string }[] = [
     { id: 'dash', icon: <LayoutDashboard className="size-4.5" />, label: t('ড্যাশবোর্ড', 'Dashboard') },
+    { id: 'notices', icon: <Bell className="size-4.5" />, label: t('নোটিফিকেশন', 'Notifications') },
     { id: 'users', icon: <Users className="size-4.5" />, label: t('ব্যবহারকারী', 'Users') },
     { id: 'plans', icon: <Crown className="size-4.5" />, label: t('সাবস্ক্রিপশন', 'Subscriptions') },
     { id: 'questions', icon: <Library className="size-4.5" />, label: t('সব প্রশ্ন', 'All questions') },
@@ -170,6 +171,7 @@ export function AdminPage() {
       <main className="min-h-[calc(100vh-3.5rem)] min-w-0 bg-slate-100 px-3 pb-[calc(5.5rem+env(safe-area-inset-bottom))] pt-4 dark:bg-slate-950 sm:px-6 lg:min-h-screen lg:py-6">
         <h1 className="mb-5 hidden text-2xl font-bold lg:block">{current.label}</h1>
         {tab === 'dash' && <Dashboard />}
+        {tab === 'notices' && <NoticesPage />}
         {tab === 'users' && <UsersTab />}
         {tab === 'plans' && <PlansTab />}
         {tab === 'questions' && <QuestionsTab />}

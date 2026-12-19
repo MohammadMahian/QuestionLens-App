@@ -1,8 +1,9 @@
-// The admin's notice centre: one card per kind of thing to look at (payments, AI trouble, limit
-// requests, feedback, plans running out, site settings). A card opens only its own list; each item can be
-// opened on its page or marked seen. "Seen" lasts until the thing changes.
+// The admin's notices: on the dashboard one card per kind of thing to look at (payments, AI trouble,
+// limit requests, feedback, plans running out, site settings); a card opens the notifications page at
+// #/notices/<kind>, which lists only that kind. Each item can be opened on its page or marked seen.
+// "Seen" lasts until the thing changes.
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { CreditCard, Bot, Gauge, MessageSquareWarning, CalendarClock, Settings2, Eye, EyeOff, ArrowUpRight, CheckCheck, CircleCheck } from 'lucide-react'
+import { CreditCard, Bot, Gauge, MessageSquareWarning, CalendarClock, Settings2, Eye, EyeOff, ArrowUpRight, ArrowRight, ArrowLeft, CheckCheck, CircleCheck } from 'lucide-react'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { api, errorText } from '../lib/api.ts'
 import { fmtDate } from '../lib/util.ts'
@@ -18,33 +19,84 @@ const PAY: Record<string, string> = { bkash: 'bKash', nagad: 'Nagad', upay: 'Upa
 const DOT: Record<Tone, string> = { red: 'bg-red-500', amber: 'bg-amber-500', brand: 'bg-brand-500' }
 const BAR: Record<Tone, string> = { red: 'border-l-red-500', amber: 'border-l-amber-500', brand: 'border-l-brand-500' }
 
-export function AdminNotices({ onChange }: { onChange?: () => void }) {
-  const t = useT()
+function useNotices() {
   const lang = useUi((s) => s.lang)
   const [items, setItems] = useState<Notice[] | null>(null)
-  const [open, setOpen] = useState<Cat | null>(null)
-  const [showSeen, setShowSeen] = useState(false)
-  const load = useCallback(() => api<Notice[]>('/admin/notices').then((x) => {
-    setItems(x)
-    // first visit: open the first card that has something new
-    setOpen((o) => o ?? (CATS.find((c) => x.some((n) => n.cat === c && !n.seen)) ?? null))
-  }).catch((e) => toast(errorText(e, lang), 'error')), [lang])
+  const load = useCallback(() => api<Notice[]>('/admin/notices').then(setItems).catch((e) => toast(errorText(e, lang), 'error')), [lang])
   useEffect(() => { load() }, [load])
-
   const mark = async (keys: string[], seen = true) => {
     setItems((x) => x && x.map((n) => (keys.includes(n.key) ? { ...n, seen } : n)))
-    try { await api('/admin/notices/seen', { body: { keys, seen } }); onChange?.() } catch (e) { toast(errorText(e, lang), 'error'); load() }
+    try { await api('/admin/notices/seen', { body: { keys, seen } }) } catch (e) { toast(errorText(e, lang), 'error'); load() }
   }
-  const go = (tab: AdminTab) => { location.hash = `#/${tab}` }
+  return { items, mark }
+}
 
-  const CARDS: Record<Cat, { icon: ReactNode; label: string; empty: string; tab: AdminTab }> = {
+const catOfHash = (): Cat | null => { const c = location.hash.split('/')[2] as Cat; return CATS.includes(c) ? c : null }
+const go = (tab: AdminTab) => { location.hash = `#/${tab}` }
+const openCat = (c: Cat) => { location.hash = `#/notices/${c}` }
+
+function useCards() {
+  const t = useT()
+  return {
     pay: { icon: <CreditCard className="size-5" />, label: t('পেমেন্ট', 'Payments'), empty: t('অপেক্ষায় কিছু নেই', 'Nothing waiting'), tab: 'plans' },
     ai: { icon: <Bot className="size-5" />, label: t('AI সমস্যা', 'AI problems'), empty: t('সব মডেল ঠিক আছে', 'All models fine'), tab: 'ai' },
     limit: { icon: <Gauge className="size-5" />, label: t('লিমিটের অনুরোধ', 'Limit requests'), empty: t('কোনো অনুরোধ নেই', 'No requests'), tab: 'users' },
     feedback: { icon: <MessageSquareWarning className="size-5" />, label: t('মতামত ও সমস্যা', 'Feedback'), empty: t('নতুন কিছু নেই', 'Nothing new'), tab: 'feedback' },
     expiry: { icon: <CalendarClock className="size-5" />, label: t('প্যাকেজের মেয়াদ', 'Plans ending'), empty: t('৭ দিনে কারো শেষ হচ্ছে না', 'None end within 7 days'), tab: 'users' },
     setup: { icon: <Settings2 className="size-5" />, label: t('সাইটের সেটিং', 'Site settings'), empty: t('সব সেট করা আছে', 'All set'), tab: 'plans' },
-  }
+  } satisfies Record<Cat, { icon: ReactNode; label: string; empty: string; tab: AdminTab }>
+}
+const toneOf = (list: Notice[]): Tone | null => list.some((n) => n.tone === 'red') ? 'red' : list.some((n) => n.tone === 'amber') ? 'amber' : list.length ? 'brand' : null
+const ICON_BG: Record<Tone | 'none', string> = {
+  red: 'bg-red-50 text-red-600 dark:bg-red-500/15 dark:text-red-300',
+  amber: 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-300',
+  brand: 'bg-brand-50 text-brand-600 dark:bg-brand-500/15 dark:text-brand-200',
+  none: 'bg-slate-100 text-slate-400 dark:bg-slate-800',
+}
+
+/** Dashboard: six cards; each one opens the notifications page for its kind. */
+export function AdminNotices() {
+  const t = useT()
+  const { items } = useNotices()
+  const CARDS = useCards()
+  if (!items) return <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">{CATS.map((c) => <div key={c} className="h-36 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" />)}</div>
+  return (
+    <section aria-label={t('নোটিফিকেশন', 'Notifications')} className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+      {CATS.map((c) => {
+        const f = items.filter((n) => n.cat === c && !n.seen), tone = toneOf(f)
+        return (
+          <button key={c} type="button" onClick={() => openCat(c)}
+            className="group relative flex cursor-pointer flex-col items-start gap-3 rounded-xl border border-slate-200 bg-white p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-brand-400 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 active:translate-y-0 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-brand-500">
+            <span className={cx('grid size-10 place-items-center rounded-lg', ICON_BG[tone ?? 'none'])}>{CARDS[c].icon}</span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium text-slate-600 dark:text-slate-300">{CARDS[c].label}</span>
+              {f.length
+                ? <span className="mt-0.5 flex items-baseline gap-1.5"><span className="text-2xl font-bold tabular-nums">{uiNum(f.length)}</span><span className="text-xs text-slate-500">{t('নতুন', 'new')}</span></span>
+                : <span className="mt-1 flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400"><CircleCheck className="size-3.5 shrink-0" />{CARDS[c].empty}</span>}
+            </span>
+            <span className="flex w-full items-center justify-between border-t border-slate-100 pt-2.5 text-sm font-medium text-brand-600 dark:border-slate-800 dark:text-brand-300">
+              {t('তালিকা দেখুন', 'View list')}<ArrowRight className="size-4 transition-transform group-hover:translate-x-1" />
+            </span>
+            {tone && <span className={cx('absolute right-3 top-3 size-2.5 rounded-full', DOT[tone], tone === 'red' && 'animate-pulse')} />}
+          </button>
+        )
+      })}
+    </section>
+  )
+}
+
+/** The notifications page: pick a kind at the top, see only its list below. */
+export function NoticesPage() {
+  const t = useT()
+  const lang = useUi((s) => s.lang)
+  const { items, mark } = useNotices()
+  const CARDS = useCards()
+  const [open, setOpen] = useState<Cat | null>(catOfHash)
+  const [showSeen, setShowSeen] = useState(false)
+  useEffect(() => { const on = () => { setOpen(catOfHash()); setShowSeen(false) }; window.addEventListener('hashchange', on); return () => window.removeEventListener('hashchange', on) }, [])
+  // no kind in the address: show the first one that has something new
+  useEffect(() => { if (items && !open) setOpen(CATS.find((c) => items.some((n) => n.cat === c && !n.seen)) ?? 'pay') }, [items, open])
+
 
   /** what one notice says, and where its "open" goes */
   const describe = (n: Notice): { title: string; sub?: string; tab: AdminTab } => {
@@ -79,47 +131,38 @@ export function AdminNotices({ onChange }: { onChange?: () => void }) {
     }
   }
 
-  if (!items) return <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">{CATS.map((c) => <div key={c} className="h-28 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" />)}</div>
+  if (!items || !open) return <div className="h-64 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" />
   const fresh = (c: Cat) => items.filter((n) => n.cat === c && !n.seen)
-  const list = open ? items.filter((n) => n.cat === open && (showSeen || !n.seen)) : []
-  const seenCount = open ? items.filter((n) => n.cat === open && n.seen).length : 0
+  const list = items.filter((n) => n.cat === open && (showSeen || !n.seen))
+  const seenCount = items.filter((n) => n.cat === open && n.seen).length
 
   return (
-    <section aria-label={t('নোটিফিকেশন', 'Notifications')} className="space-y-3">
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+    <section className="space-y-4">
+      <button type="button" onClick={() => go('dash' as AdminTab)} className="flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white">
+        <ArrowLeft className="size-4" />{t('ড্যাশবোর্ডে ফিরুন', 'Back to dashboard')}</button>
+      <div role="tablist" aria-label={t('কোন নোটিফিকেশন', 'Which notifications')} className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
         {CATS.map((c) => {
-          const f = fresh(c), on = open === c
-          const tone: Tone | null = f.some((n) => n.tone === 'red') ? 'red' : f.some((n) => n.tone === 'amber') ? 'amber' : f.length ? 'brand' : null
+          const f = fresh(c), on = open === c, tone = toneOf(f)
           return (
-            <button key={c} type="button" aria-pressed={on} onClick={() => { setOpen(on ? null : c); setShowSeen(false) }}
-              className={cx('relative flex flex-col items-start gap-3 rounded-xl border bg-white p-4 text-left transition dark:bg-slate-900',
-                on ? 'border-brand-500 shadow-md ring-1 ring-brand-500' : 'border-slate-200 hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-sm dark:border-slate-800 dark:hover:border-slate-700')}>
-              <span className={cx('grid size-10 place-items-center rounded-lg',
-                tone === 'red' ? 'bg-red-50 text-red-600 dark:bg-red-500/15 dark:text-red-300'
-                  : tone === 'amber' ? 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-300'
-                    : tone ? 'bg-brand-50 text-brand-600 dark:bg-brand-500/15 dark:text-brand-200' : 'bg-slate-100 text-slate-400 dark:bg-slate-800')}>{CARDS[c].icon}</span>
-              <span className="min-w-0">
-                <span className="block text-sm font-medium text-slate-600 dark:text-slate-300">{CARDS[c].label}</span>
-                {f.length
-                  ? <span className="mt-0.5 flex items-baseline gap-1.5"><span className="text-2xl font-bold tabular-nums">{uiNum(f.length)}</span><span className="text-xs text-slate-500">{t('নতুন', 'new')}</span></span>
-                  : <span className="mt-1 flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400"><CircleCheck className="size-3.5" />{CARDS[c].empty}</span>}
-              </span>
-              {tone && <span className={cx('absolute right-3 top-3 size-2.5 rounded-full', DOT[tone], tone === 'red' && 'animate-pulse')} />}
+            <button key={c} type="button" role="tab" aria-selected={on} onClick={() => openCat(c)}
+              className={cx('flex shrink-0 items-center gap-2 rounded-full border py-1.5 pl-1.5 pr-3 text-sm font-medium transition',
+                on ? 'border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-slate-900' : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200')}>
+              <span className={cx('grid size-7 place-items-center rounded-full [&>svg]:size-4', on ? 'bg-white/15 text-current dark:bg-slate-900/10' : ICON_BG[tone ?? 'none'])}>{CARDS[c].icon}</span>
+              {CARDS[c].label}
+              {f.length > 0 && <span className={cx('min-w-5 rounded-full px-1.5 text-center text-xs leading-5 text-white', tone ? DOT[tone] : '')}>{uiNum(f.length)}</span>}
             </button>
           )
         })}
       </div>
-
-      {open && (
         <Card>
           <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-            <h2 className="flex items-center gap-2 font-semibold">{CARDS[open].icon}{CARDS[open].label}</h2>
+            <h2 className="flex items-center gap-2 font-semibold">{CARDS[open].icon}{CARDS[open].label}<span className="text-sm font-normal text-slate-500">· {t(`নতুন ${uiNum(fresh(open).length)}টি`, `${fresh(open).length} new`)}</span></h2>
             <div className="ml-auto flex flex-wrap items-center gap-1">
               {seenCount > 0 && <button type="button" onClick={() => setShowSeen(!showSeen)} className="rounded-lg px-2.5 py-1.5 text-sm text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800">
                 {showSeen ? t('দেখা গুলো লুকান', 'Hide seen') : t(`দেখা ${uiNum(seenCount)}টি দেখুন`, `Show ${seenCount} seen`)}</button>}
               {fresh(open).length > 1 && <button type="button" onClick={() => mark(fresh(open).map((n) => n.key))} className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800">
                 <CheckCheck className="size-4" />{t('সব দেখেছি', 'Mark all seen')}</button>}
-              <button type="button" onClick={() => go(CARDS[open].tab)} className="flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-700 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-200">
+              <button type="button" onClick={() => go(CARDS[open].tab as AdminTab)} className="flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-700 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-200">
                 {t('পাতায় যান', 'Go to page')}<ArrowUpRight className="size-4" /></button>
             </div>
           </div>
@@ -147,7 +190,6 @@ export function AdminNotices({ onChange }: { onChange?: () => void }) {
               })}
             </ul>}
         </Card>
-      )}
     </section>
   )
 }
