@@ -1,32 +1,44 @@
-// Slides and assignments from just a topic. Slides download as PowerPoint (editable),
-// assignments show on screen and download as Word or print to PDF.
-import { useEffect, useRef, useState } from 'react'
+// Slides and assignments from just a topic, Canva-style: a few questions first (length, class,
+// language, depth, what to include, look), then the AI writes it in varied layouts. Everything can be
+// edited and coloured on screen; slides download as PowerPoint, assignments as Word or print-PDF.
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import { Presentation, NotebookPen, Wand2, Square, Download, Printer, Trash2 } from 'lucide-react'
-import type { AiDoc } from '../../../shared/types.ts'
+import { Presentation, NotebookPen, Wand2, Square, Download, Printer, Trash2, Check } from 'lucide-react'
+import type { AiDoc, DocSection, DocRequest } from '../../../shared/types.ts'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { useAuth } from '../store/auth.ts'
-import { Button, Card, Empty, Field, Input, Segmented, Select, Textarea, toast } from '../components/ui.tsx'
+import { Button, Card, Empty, Field, Input, Segmented, Select, Textarea, toast, cx } from '../components/ui.tsx'
+import { RichTools } from '../components/RichTools.tsx'
 import { runAi, useProviders } from '../lib/ai.ts'
 import { api, errorText } from '../lib/api.ts'
 import { AiProgressCard, useAiProgress } from '../components/AiProgress.tsx'
 import { download, uid } from '../lib/util.ts'
+import { THEMES, themeOf, type DocTheme } from '../lib/docThemes.ts'
+import { toEditHtml, fromEditDom, plainText } from '../lib/rich.ts'
 
 type Kind = 'slides' | 'assignment'
+type Extras = NonNullable<DocRequest['extras']>
 interface DocState {
   kind: Kind
   className: string; subject: string; topic: string; notes: string
   slides: number; pages: number
+  language: 'bn' | 'en'; depth: 'short' | 'detailed'
+  extras: Extras; thanks: boolean
+  theme: string
+  cover: { studentName: string; roll: string; section: string; date: string }
   doc: AiDoc | null; docKind: Kind
   set: (p: Partial<DocState>) => void
 }
 const useDoc = create<DocState>()(persist((set) => ({
-  kind: 'slides', className: '', subject: '', topic: '', notes: '', slides: 10, pages: 3, doc: null, docKind: 'slides',
+  kind: 'slides', className: '', subject: '', topic: '', notes: '', slides: 10, pages: 3,
+  language: 'bn', depth: 'short', extras: { examples: true, assessment: true, homework: true, table: true, references: false }, thanks: true,
+  theme: 'classic', cover: { studentName: '', roll: '', section: '', date: '' },
+  doc: null, docKind: 'slides',
   set: (p) => set(p),
 }), { name: 'questionlens-doc' }))
 
-const safeName = (s: string) => s.replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 60) || 'file'
+const safeName = (s: string) => plainText(s).replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 60) || 'file'
 
 export function DocCreate() {
   const t = useT()
@@ -41,7 +53,9 @@ export function DocCreate() {
   const [prog, pc] = useAiProgress()
   const abort = useRef<AbortController | null>(null)
   useEffect(() => { api<{ institution?: string }>('/profile').then((p) => setInstitution(p?.institution ?? ''), () => {}) }, [])
-  const info = { className: s.className, subject: s.subject, teacher: user.name, institution }
+  const th = themeOf(s.theme)
+  const info = { className: s.className, subject: s.subject, teacher: user.name, institution, ...s.cover, thanks: s.thanks }
+  const ex = (k: keyof Extras, v: boolean) => s.set({ extras: { ...s.extras, [k]: v } })
 
   const run = async () => {
     if (!s.topic.trim()) return toast(t('টপিক লিখুন', 'Write the topic'), 'error')
@@ -50,13 +64,17 @@ export function DocCreate() {
     pc.start([{ id: 'ai', label: s.kind === 'slides' ? t('AI স্লাইড লিখছে', 'The AI is writing slides') : t('AI অ্যাসাইনমেন্ট লিখছে', 'The AI is writing the assignment') }])
     let ok = false
     try {
-      const doc = { kind: s.kind, className: s.className, subject: s.subject, topic: s.topic.trim(), notes: s.notes, count: s.kind === 'slides' ? s.slides : s.pages }
+      const doc: DocRequest = { kind: s.kind, className: s.className, subject: s.subject, topic: s.topic.trim(), notes: s.notes, count: s.kind === 'slides' ? s.slides : s.pages, language: s.language, depth: s.depth, extras: s.extras }
       const { result } = await runAi({ task: s.kind, doc, job: uid() }, abort.current.signal, pc.onAi)
       const d = result as unknown as AiDoc
       if (!d?.sections?.length) throw new Error(t('AI থেকে কিছু আসেনি — আবার চেষ্টা করুন', 'Nothing came back — try again'))
-      s.set({ doc: { title: d.title || s.topic, subtitle: d.subtitle ?? '', other_text: '', sections: d.sections.map((x) => ({ heading: x.heading ?? '', points: x.points ?? [], text: x.text ?? '', notes: x.notes ?? '' })) }, docKind: s.kind })
+      const sections: DocSection[] = d.sections.map((x) => ({
+        heading: x.heading ?? '', layout: x.layout ?? 'bullets', points: x.points ?? [], points2: x.points2 ?? [],
+        label1: x.label1 ?? '', label2: x.label2 ?? '', table: (x.table ?? []).filter((r) => Array.isArray(r) && r.length), text: x.text ?? '', notes: x.notes ?? '',
+      }))
+      s.set({ doc: { title: d.title || s.topic, subtitle: d.subtitle ?? '', other_text: '', sections }, docKind: s.kind })
       ok = true
-      toast(s.kind === 'slides' ? t(`${uiNum(d.sections.length)}টি স্লাইড তৈরি — নামিয়ে নিন`, `${d.sections.length} slides ready — download them`) : t('অ্যাসাইনমেন্ট তৈরি', 'Assignment ready'))
+      toast(s.kind === 'slides' ? t(`${uiNum(sections.length)}টি স্লাইড তৈরি — দরকারে বদলে নামিয়ে নিন`, `${sections.length} slides ready — edit and download`) : t('অ্যাসাইনমেন্ট তৈরি', 'Assignment ready'))
     } catch (e) {
       if ((e as Error).name !== 'AbortError') { const m = errorText(e, lang); toast(m, 'error'); pc.log(m, 'warn') }
     } finally {
@@ -71,46 +89,83 @@ export function DocCreate() {
     setSaving(what)
     try {
       const m = await import('../lib/docExport.ts')
-      const blob = what === 'pptx' ? await m.slidesPptx(s.doc, info) : await m.assignmentDocx(s.doc, info)
+      const blob = what === 'pptx' ? await m.slidesPptx(s.doc, info, th) : await m.assignmentDocx(s.doc, info, th)
       download(`${safeName(s.doc.title)}.${what}`, blob)
     } catch (e) { toast(errorText(e, lang), 'error') } finally { setSaving('') }
   }
-  const editSection = (i: number, p: Partial<AiDoc['sections'][number]>) => s.doc && s.set({ doc: { ...s.doc, sections: s.doc.sections.map((x, k) => (k === i ? { ...x, ...p } : x)) } })
+  const editSection = (i: number, p: Partial<DocSection>) => s.doc && s.set({ doc: { ...s.doc, sections: s.doc.sections.map((x, k) => (k === i ? { ...x, ...p } : x)) } })
+  const slides = s.kind === 'slides'
 
   return (
     <div className="grid gap-5 lg:grid-cols-[400px_minmax(0,1fr)]">
-      <Card className="no-print lg:sticky lg:top-20 lg:self-start">
+      <Card className="no-print lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:self-start lg:overflow-y-auto">
         <div className="space-y-4 p-4">
           <Segmented label={t('কী বানাবেন', 'What to make')} value={s.kind} onChange={(kind) => s.set({ kind })} options={[
-            { value: 'slides', label: <span className="flex items-center gap-1.5"><Presentation className="size-4" />{t('স্লাইড', 'Slides')}</span> },
+            { value: 'slides', label: <span className="flex items-center gap-1.5"><Presentation className="size-4" />{t('স্লাইড / প্রেজেন্টেশন', 'Slides')}</span> },
             { value: 'assignment', label: <span className="flex items-center gap-1.5"><NotebookPen className="size-4" />{t('অ্যাসাইনমেন্ট', 'Assignment')}</span> },
           ]} />
           <Field label={t('টপিক', 'Topic')}>{(id) => <Input id={id} value={s.topic} onChange={(e) => s.set({ topic: e.target.value })} placeholder={t('যেমন: সালোকসংশ্লেষণ', 'e.g. Photosynthesis')} autoFocus />}</Field>
-          <div className="grid grid-cols-2 gap-3">
-            <Field label={t('শ্রেণি', 'Class')}>{(id) => (
-              <Select id={id} value={s.className} onChange={(e) => s.set({ className: e.target.value })}>
-                <option value="">—</option>{tax.filter((x) => x.kind === 'class').map((c) => <option key={c.id}>{c.name}</option>)}
-              </Select>)}</Field>
-            <Field label={t('বিষয়', 'Subject')}>{(id) => (
-              <Select id={id} value={s.subject} onChange={(e) => s.set({ subject: e.target.value })}>
-                <option value="">—</option>{tax.filter((x) => x.kind === 'subject').map((c) => <option key={c.id}>{c.name}</option>)}
-              </Select>)}</Field>
+
+          <div className="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+            <p className="text-sm font-semibold">{t('বানানোর আগে জানান — কেমন হবে?', 'Before we start — how should it be?')}</p>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={t('কার জন্য (শ্রেণি)', 'For which class')}>{(id) => (
+                <Select id={id} value={s.className} onChange={(e) => s.set({ className: e.target.value })}>
+                  <option value="">—</option>{tax.filter((x) => x.kind === 'class').map((c) => <option key={c.id}>{c.name}</option>)}
+                </Select>)}</Field>
+              <Field label={t('বিষয়', 'Subject')}>{(id) => (
+                <Select id={id} value={s.subject} onChange={(e) => s.set({ subject: e.target.value })}>
+                  <option value="">—</option>{tax.filter((x) => x.kind === 'subject').map((c) => <option key={c.id}>{c.name}</option>)}
+                </Select>)}</Field>
+            </div>
+            {slides
+              ? <Field label={t('কয়টি স্লাইড (শিরোনাম ছাড়া)', 'How many slides (besides the title)')}>{(id) => <Input id={id} type="number" min={4} max={25} value={s.slides} onChange={(e) => s.set({ slides: Math.max(4, Math.min(25, Number(e.target.value) || 10)) })} />}</Field>
+              : <Field label={t('প্রায় কত পৃষ্ঠা', 'About how many pages')}>{(id) => <Input id={id} type="number" min={1} max={10} value={s.pages} onChange={(e) => s.set({ pages: Math.max(1, Math.min(10, Number(e.target.value) || 3)) })} />}</Field>}
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium">{t('ভাষা', 'Language')}</p>
+              <Segmented size="sm" label={t('ভাষা', 'Language')} value={s.language} onChange={(language) => s.set({ language })} options={[{ value: 'bn', label: 'বাংলা' }, { value: 'en', label: 'English' }]} />
+            </div>
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium">{t('লেখা কেমন হবে', 'Detail')}</p>
+              <Segmented size="sm" label={t('লেখা কেমন হবে', 'Detail')} value={s.depth} onChange={(depth) => s.set({ depth })} options={[{ value: 'short', label: t('সংক্ষেপে মূল কথা', 'Short, key points') }, { value: 'detailed', label: t('বিস্তারিত ব্যাখ্যা', 'Detailed') }]} />
+            </div>
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium">{t('কী কী থাকবে', 'Include')}</p>
+              <div className="flex flex-wrap gap-1.5">
+                <Chip on={!!s.extras.examples} onClick={(v) => ex('examples', v)}>{t('বাস্তব উদাহরণ', 'Real-life examples')}</Chip>
+                <Chip on={!!s.extras.assessment} onClick={(v) => ex('assessment', v)}>{slides ? t('মূল্যায়ন প্রশ্ন', 'Check questions') : t('মূল্যায়ন রুব্রিক', 'Marking rubric')}</Chip>
+                {slides && <Chip on={!!s.extras.homework} onClick={(v) => ex('homework', v)}>{t('বাড়ির কাজ', 'Homework')}</Chip>}
+                {!slides && <Chip on={!!s.extras.table} onClick={(v) => ex('table', v)}>{t('সারণি / টেবিল', 'A table')}</Chip>}
+                <Chip on={!!s.extras.references} onClick={(v) => ex('references', v)}>{t('তথ্যসূত্র', 'References')}</Chip>
+                {slides && <Chip on={s.thanks} onClick={(v) => s.set({ thanks: v })}>{t('শেষে "ধন্যবাদ" স্লাইড', '"Thank you" slide')}</Chip>}
+              </div>
+            </div>
+            <ThemePicker value={s.theme} onChange={(theme) => s.set({ theme })} />
+            {!slides && (
+              <div className="space-y-2">
+                <p className="text-sm font-medium">{t('কভার পেজ (খালি রাখলে লেখার জায়গা থাকবে)', 'Cover page (leave empty for a blank line)')}</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <Input aria-label={t('শিক্ষার্থীর নাম', 'Student name')} placeholder={t('শিক্ষার্থীর নাম', 'Student name')} value={s.cover.studentName} onChange={(e) => s.set({ cover: { ...s.cover, studentName: e.target.value } })} />
+                  <Input aria-label={t('রোল', 'Roll')} placeholder={t('রোল', 'Roll')} value={s.cover.roll} onChange={(e) => s.set({ cover: { ...s.cover, roll: e.target.value } })} />
+                  <Input aria-label={t('শাখা', 'Section')} placeholder={t('শাখা', 'Section')} value={s.cover.section} onChange={(e) => s.set({ cover: { ...s.cover, section: e.target.value } })} />
+                  <Input aria-label={t('জমার তারিখ', 'Due date')} placeholder={t('জমার তারিখ', 'Due date')} value={s.cover.date} onChange={(e) => s.set({ cover: { ...s.cover, date: e.target.value } })} />
+                </div>
+              </div>
+            )}
           </div>
-          {s.kind === 'slides'
-            ? <Field label={t('কয়টি স্লাইড', 'How many slides')}>{(id) => <Input id={id} type="number" min={4} max={25} value={s.slides} onChange={(e) => s.set({ slides: Math.max(4, Math.min(25, Number(e.target.value) || 10)) })} />}</Field>
-            : <Field label={t('প্রায় কত পৃষ্ঠা', 'About how many pages')}>{(id) => <Input id={id} type="number" min={1} max={10} value={s.pages} onChange={(e) => s.set({ pages: Math.max(1, Math.min(10, Number(e.target.value) || 3)) })} />}</Field>}
-          <Field label={t('অতিরিক্ত নির্দেশনা', 'Extra instructions')}>{(id) => <Textarea id={id} value={s.notes} onChange={(e) => s.set({ notes: e.target.value })}
-            placeholder={s.kind === 'slides' ? t('যেমন: উদাহরণ গ্রামের জীবন থেকে দাও', 'e.g. Use examples from village life') : t('যেমন: একটি সারণি ও উপসংহার রাখো', 'e.g. Include a table and a conclusion')} />}</Field>
+
+          <Field label={t('আরো কিছু বলার থাকলে', 'Anything else')}>{(id) => <Textarea id={id} value={s.notes} onChange={(e) => s.set({ notes: e.target.value })}
+            placeholder={slides ? t('যেমন: উদাহরণ গ্রামের জীবন থেকে দাও', 'e.g. Use examples from village life') : t('যেমন: উপসংহারে পরিবেশ রক্ষার কথা লেখো', 'e.g. End with protecting the environment')} />}</Field>
           {!providers.length && <p className="rounded-lg bg-amber-50 p-2 text-sm text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">{t('AI এখনো চালু করা হয়নি।', 'AI is not available yet.')}</p>}
           {busy
             ? <Button variant="danger" className="w-full" icon={<Square className="size-4" />} onClick={() => abort.current?.abort()}>{t('থামান', 'Stop')}</Button>
-            : <Button variant="primary" className="w-full" icon={<Wand2 className="size-4" />} disabled={!providers.length} onClick={run}>{s.kind === 'slides' ? t('স্লাইড তৈরি করুন', 'Create slides') : t('অ্যাসাইনমেন্ট তৈরি করুন', 'Create assignment')}</Button>}
+            : <Button variant="primary" className="w-full" icon={<Wand2 className="size-4" />} disabled={!providers.length} onClick={run}>{slides ? t('স্লাইড তৈরি করুন', 'Create slides') : t('অ্যাসাইনমেন্ট তৈরি করুন', 'Create assignment')}</Button>}
         </div>
       </Card>
 
       <div className="min-w-0 space-y-4">
         {prog && <div className="no-print"><AiProgressCard p={prog} onClose={busy ? undefined : pc.end} /></div>}
-        {!s.doc ? (!prog && <Card><Empty icon={<Presentation className="size-5" />} title={t('শুধু টপিক বলুন', 'Just give a topic')} text={t('AI ক্লাসের জন্য স্লাইড (PowerPoint) বা অ্যাসাইনমেন্ট (Word) বানিয়ে দেবে। দরকারে লেখা বদলে নিয়ে নামাবেন।', 'The AI makes class slides (PowerPoint) or an assignment (Word). Edit the text if needed, then download.')} /></Card>) : (
+        {!s.doc ? (!prog && <Card><Empty icon={<Presentation className="size-5" />} title={t('শুধু টপিক বলুন', 'Just give a topic')} text={t('বাঁ পাশের কয়েকটা প্রশ্নের উত্তর দিন — AI বিভিন্ন লেআউটে (সংজ্ঞা, ধাপ, তুলনা, টেবিল) সাজানো স্লাইড বা অ্যাসাইনমেন্ট বানাবে। পরে লেখা ও রঙ বদলে PowerPoint/Word নামাবেন।', 'Answer a few questions on the left — the AI lays it out in varied designs (definition, steps, comparison, table). Then edit, colour and download.')} /></Card>) : (
           <>
             <div className="no-print flex flex-wrap items-center gap-2">
               {s.docKind === 'slides'
@@ -121,29 +176,13 @@ export function DocCreate() {
                 </>}
               <Button variant="ghost" className="ml-auto" icon={<Trash2 className="size-4" />} onClick={() => s.set({ doc: null })}>{t('মুছুন', 'Clear')}</Button>
             </div>
-            <p className="no-print text-sm text-slate-500">{t('লেখার উপর ক্লিক করে বদলাতে পারবেন — নামানোর সময় বদলানো লেখাই যাবে।', 'Click any text to change it — the download uses your edits.')}</p>
-            <article className="doc-print space-y-4 rounded-xl border border-slate-200 bg-white p-6 text-slate-900 shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 print:border-0 print:p-0 print:shadow-none">
-              <header className="space-y-1 text-center">
-                {institution && s.docKind === 'assignment' && <p className="text-lg font-bold">{institution}</p>}
-                <Editable className="block text-2xl font-bold" value={s.doc.title} onChange={(v) => s.set({ doc: { ...s.doc!, title: v } })} />
-                <Editable className="block text-slate-600 dark:text-slate-300" value={s.doc.subtitle} onChange={(v) => s.set({ doc: { ...s.doc!, subtitle: v } })} />
-              </header>
-              {s.doc.sections.map((x, i) => (
-                <section key={i} className={s.docKind === 'slides' ? 'rounded-lg border border-slate-200 p-4 dark:border-slate-700' : ''}>
-                  <div className="flex items-baseline gap-2">
-                    {s.docKind === 'slides' && <span className="text-xs font-medium text-slate-400">{t(`স্লাইড ${uiNum(i + 1)}`, `Slide ${i + 1}`)}</span>}
-                    <Editable className="text-lg font-semibold text-brand-700 dark:text-brand-100" value={x.heading} onChange={(v) => editSection(i, { heading: v })} />
-                  </div>
-                  {x.text && <Editable multiline className="mt-1 whitespace-pre-line text-justify leading-relaxed" value={x.text} onChange={(v) => editSection(i, { text: v })} />}
-                  {x.points.length > 0 && (
-                    <ul className="mt-1 list-disc space-y-1 pl-6">
-                      {x.points.map((p, k) => <li key={k}><Editable value={p} onChange={(v) => editSection(i, { points: x.points.map((y, j) => (j === k ? v : y)).filter((y) => y.trim()) })} /></li>)}
-                    </ul>
-                  )}
-                  {s.docKind === 'slides' && x.notes && <p className="mt-2 border-t border-dashed border-slate-200 pt-2 text-sm text-slate-500 dark:border-slate-700">{t('শিক্ষকের নোট: ', 'Notes: ')}<Editable value={x.notes} onChange={(v) => editSection(i, { notes: v })} /></p>}
-                </section>
-              ))}
-            </article>
+            <div className="no-print sticky top-14 z-20 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white/95 p-2 text-sm shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
+              <RichTools />
+              <span className="text-slate-500">{t('লেখায় ক্লিক করে বদলান; শব্দ সিলেক্ট করে রঙ দিন। থিম বদলাতে বাঁ পাশ থেকে বাছুন।', 'Click a text to edit; select words to colour them. Change the theme on the left.')}</span>
+            </div>
+            {s.docKind === 'slides'
+              ? <SlidesView d={s.doc} th={th} info={info} edit={editSection} setDoc={(doc) => s.set({ doc })} />
+              : <AssignmentView d={s.doc} th={th} info={info} edit={editSection} setDoc={(doc) => s.set({ doc })} />}
           </>
         )}
       </div>
@@ -151,12 +190,224 @@ export function DocCreate() {
   )
 }
 
-/** Text that can be changed in place (plain text only). */
-function Editable({ value, onChange, className, multiline }: { value: string; onChange: (v: string) => void; className?: string; multiline?: boolean }) {
+function Chip({ on, onClick, children }: { on: boolean; onClick: (v: boolean) => void; children: React.ReactNode }) {
+  return (
+    <button type="button" aria-pressed={on} onClick={() => onClick(!on)}
+      className={cx('flex items-center gap-1 rounded-full border px-2.5 py-1 text-sm', on ? 'border-brand-500 bg-brand-50 text-brand-700 dark:bg-brand-500/15 dark:text-brand-100' : 'border-slate-300 text-slate-600 dark:border-slate-600 dark:text-slate-300')}>
+      {on && <Check className="size-3.5" />}{children}
+    </button>
+  )
+}
+
+function ThemePicker({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const t = useT()
+  const lang = useUi((s) => s.lang)
+  return (
+    <div className="space-y-1.5">
+      <p className="text-sm font-medium">{t('ডিজাইন / থিম', 'Design / theme')}</p>
+      <div className="grid grid-cols-4 gap-2">
+        {THEMES.map((th) => (
+          <button key={th.id} type="button" onClick={() => onChange(th.id)} aria-pressed={value === th.id} title={th.name[lang === 'bn' ? 0 : 1]}
+            className={cx('overflow-hidden rounded-lg border-2 text-left', value === th.id ? 'border-brand-500 ring-2 ring-brand-200 dark:ring-brand-500/30' : 'border-transparent')}>
+            <div className="relative aspect-video" style={{ background: th.bg }}>
+              <div className="absolute inset-x-0 top-0 h-[14%]" style={{ background: th.accent }} />
+              <div className="absolute left-[10%] top-[30%] h-[10%] w-[55%] rounded-sm" style={{ background: th.accent }} />
+              <div className="absolute left-[10%] top-[52%] h-[7%] w-[70%] rounded-sm" style={{ background: th.soft }} />
+              <div className="absolute left-[10%] top-[68%] h-[7%] w-[50%] rounded-sm" style={{ background: th.soft }} />
+            </div>
+            <p className="truncate px-1 py-0.5 text-[11px] text-slate-600 dark:text-slate-300">{th.name[lang === 'bn' ? 0 : 1]}</p>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+type Info = { className: string; subject: string; teacher: string; institution: string; studentName?: string; roll?: string; section?: string; date?: string; thanks?: boolean }
+interface ViewProps { d: AiDoc; th: DocTheme; info: Info; edit: (i: number, p: Partial<DocSection>) => void; setDoc: (d: AiDoc) => void }
+
+/** Slides drawn like the PowerPoint file: 16:9 cards whose sizes follow the card width. */
+function SlidesView({ d, th, info, edit, setDoc }: ViewProps) {
+  const t = useT()
+  const sub = d.subtitle || [info.className, info.subject].filter(Boolean).join(' · ')
+  const card = 'relative aspect-video w-full overflow-hidden rounded-xl shadow-md [container-type:inline-size]'
+  return (
+    <div className="space-y-4">
+      <div className={card} style={{ background: th.accent, color: th.onAccent }}>
+        <div className="absolute -right-[8%] -top-[25%] size-[45cqw] rounded-full opacity-10" style={{ background: th.onAccent }} />
+        <div className="absolute -bottom-[20%] -left-[6%] size-[25cqw] rounded-full opacity-10" style={{ background: th.onAccent }} />
+        <div className="absolute left-[6%] top-[26%] w-[82%] space-y-[1.5cqw]">
+          <RichEditable className="block font-bold leading-tight" style={{ fontSize: '4.6cqw' }} value={d.title} onChange={(v) => setDoc({ ...d, title: v })} />
+          <RichEditable className="block opacity-90" style={{ fontSize: '2.4cqw' }} value={sub} onChange={(v) => setDoc({ ...d, subtitle: v })} />
+          <p className="whitespace-pre-line pt-[4cqw] opacity-85" style={{ fontSize: '1.7cqw' }}>{[info.teacher, info.institution].filter(Boolean).join('\n')}</p>
+        </div>
+      </div>
+      {d.sections.map((s, i) => (
+        <div key={i} className="space-y-1">
+          <p className="no-print text-xs font-medium text-slate-400">{t(`স্লাইড ${uiNum(i + 2)}`, `Slide ${i + 2}`)} · {layoutName(s.layout, t)}</p>
+          <div className={card} style={{ background: th.bg, color: th.ink }}>
+            <Deco th={th} />
+            <div className={cx('absolute inset-y-[5%] right-[4.5%] flex flex-col', th.deco === 'bar' ? 'left-[5.6%]' : 'left-[4.5%]')}>
+              <RichEditable className="block font-bold leading-tight" style={{ fontSize: '3cqw', color: th.accent }} value={s.heading} onChange={(v) => edit(i, { heading: v })} />
+              <div className="mt-[2cqw] min-h-0 flex-1" style={{ fontSize: '1.9cqw' }}><SlideBody s={s} th={th} edit={(p) => edit(i, p)} /></div>
+            </div>
+            <div className="absolute bottom-[2%] left-[4.5%] opacity-60" style={{ fontSize: '1cqw' }}>{[info.institution, info.subject].filter(Boolean).join(' · ')}</div>
+          </div>
+          {s.notes && <p className="no-print text-sm text-slate-500">{t('শিক্ষকের নোট: ', 'Notes: ')}<RichEditable value={s.notes} onChange={(v) => edit(i, { notes: v })} /></p>}
+        </div>
+      ))}
+      {info.thanks && (
+        <div className={card} style={{ background: th.accent, color: th.onAccent }}>
+          <div className="absolute inset-0 grid place-items-center text-center"><div><p className="font-bold" style={{ fontSize: '7cqw' }}>ধন্যবাদ</p><p className="opacity-85" style={{ fontSize: '1.8cqw' }}>{[info.teacher, info.institution].filter(Boolean).join(' · ')}</p></div></div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function layoutName(l: DocSection['layout'], t: (bn: string, en: string) => string) {
+  return ({ bullets: t('বুলেট', 'Bullets'), two_column: t('দুই কলাম', 'Two columns'), compare: t('তুলনা', 'Comparison'), steps: t('ধাপ', 'Steps'), table: t('টেবিল', 'Table'), highlight: t('সংজ্ঞা / মূলকথা', 'Key idea') } as const)[l ?? 'bullets']
+}
+
+function Deco({ th }: { th: DocTheme }) {
+  if (th.deco === 'band') return <><div className="absolute inset-x-0 top-0 h-[2.2%]" style={{ background: th.accent }} /><div className="absolute inset-x-0 bottom-0 h-[1.1%]" style={{ background: th.soft }} /></>
+  if (th.deco === 'bar') return <div className="absolute inset-y-0 left-0 w-[1.7%]" style={{ background: th.accent }} />
+  if (th.deco === 'circles') return <><div className="absolute -right-[4%] -top-[12%] size-[19.5cqw] rounded-full" style={{ background: th.soft }} /><div className="absolute right-[1%] top-[15%] size-[8cqw] rounded-full opacity-30" style={{ background: th.accent }} /></>
+  return <div className="absolute bottom-0 right-0 size-[16.5cqw]" style={{ background: th.soft, clipPath: 'polygon(100% 0, 100% 100%, 0 100%)' }} />
+}
+
+const listEdit = (list: string[], k: number, v: string) => list.map((y, j) => (j === k ? v : y)).filter((y) => plainText(y).trim())
+
+function Bullets({ list, onChange, numbered }: { list: string[]; onChange: (l: string[]) => void; numbered?: boolean }) {
+  const L = numbered ? 'ol' : 'ul'
+  return <L className={cx('space-y-[0.6cqw] pl-[1.2em]', numbered ? 'list-decimal' : 'list-disc')}>{list.map((p, k) => <li key={k}><RichEditable value={p} onChange={(v) => onChange(listEdit(list, k, v))} /></li>)}</L>
+}
+
+function SlideBody({ s, th, edit }: { s: DocSection; th: DocTheme; edit: (p: Partial<DocSection>) => void }) {
+  const pts = s.points ?? [], pts2 = s.points2 ?? []
+  const lay = s.layout ?? 'bullets'
+  if (lay === 'highlight') {
+    return (
+      <div className="flex h-full flex-col gap-[1.5cqw]">
+        <div className="grid min-h-[30%] place-items-center rounded-[1.2cqw] border-2 px-[3cqw] py-[2cqw] text-center font-bold" style={{ background: th.soft, borderColor: th.accent, fontSize: '2.6cqw' }}>
+          <RichEditable value={s.text || pts[0] || ''} onChange={(v) => edit(s.text ? { text: v } : { points: [v, ...pts.slice(1)] })} />
+        </div>
+        <Bullets list={s.text ? pts : pts.slice(1)} onChange={(l) => edit({ points: s.text ? l : [pts[0], ...l] })} />
+      </div>
+    )
+  }
+  if (lay === 'steps' && pts.length && pts.length <= 5) {
+    return (
+      <div className="relative grid h-full gap-[1.5cqw]" style={{ gridTemplateColumns: `repeat(${pts.length}, 1fr)` }}>
+        <div className="absolute inset-x-[10%] top-[3.5cqw] h-[0.35cqw]" style={{ background: th.accent }} />
+        {pts.map((p, k) => (
+          <div key={k} className="relative flex flex-col items-center gap-[1.5cqw]">
+            <span className="grid size-[7cqw] shrink-0 place-items-center rounded-full border-[0.4cqw] font-bold" style={{ background: th.accent, color: th.onAccent, borderColor: th.bg, fontSize: '3cqw' }}>{k + 1}</span>
+            <div className="w-full flex-1 rounded-[1cqw] p-[1.2cqw] text-center" style={{ background: th.soft, fontSize: '1.7cqw' }}><RichEditable value={p} onChange={(v) => edit({ points: listEdit(pts, k, v) })} /></div>
+          </div>
+        ))}
+      </div>
+    )
+  }
+  if ((lay === 'compare' || lay === 'two_column') && (pts.length || pts2.length)) {
+    const cols: [string, string[], 'label1' | 'label2', 'points' | 'points2', string, string][] = [
+      [s.label1 ?? '', pts, 'label1', 'points', th.accent, th.onAccent],
+      [s.label2 ?? '', pts2, 'label2', 'points2', lay === 'compare' ? th.ink : th.accent, lay === 'compare' ? th.bg : th.onAccent],
+    ]
+    return (
+      <div className="grid h-full grid-cols-2 gap-[2.5cqw]">
+        {cols.map(([label, list, lk, pk, bg, fg]) => (
+          <div key={lk} className="overflow-hidden rounded-[1.2cqw]" style={{ background: th.soft }}>
+            <div className="px-[1.5cqw] py-[1cqw] font-bold" style={{ background: bg, color: fg, fontSize: '2.1cqw' }}><RichEditable value={label} onChange={(v) => edit({ [lk]: v })} /></div>
+            <div className="p-[1.5cqw]"><Bullets list={list} onChange={(l) => edit({ [pk]: l })} /></div>
+          </div>
+        ))}
+      </div>
+    )
+  }
+  if (lay === 'table' && (s.table?.length ?? 0) > 1) return <TableEdit rows={s.table!} th={th} onChange={(table) => edit({ table })} small />
+  return (
+    <div className="space-y-[1cqw]">
+      {s.text && <RichEditable multiline className="block" value={s.text} onChange={(v) => edit({ text: v })} />}
+      <Bullets list={pts} numbered={lay === 'steps'} onChange={(l) => edit({ points: l })} />
+    </div>
+  )
+}
+
+function TableEdit({ rows, th, onChange, small, print }: { rows: string[][]; th: DocTheme; onChange: (r: string[][]) => void; small?: boolean; print?: { accent: string; soft: string } }) {
+  const A = print?.accent ?? th.accent, S = print?.soft ?? th.soft
+  return (
+    <table className="w-full border-collapse" style={small ? { fontSize: rows.length > 6 ? '1.5cqw' : '1.8cqw' } : undefined}>
+      <tbody>
+        {rows.map((r, ri) => (
+          <tr key={ri} style={ri === 0 ? { background: A, color: print ? '#fff' : th.onAccent, fontWeight: 700 } : { background: ri % 2 ? 'transparent' : S }}>
+            {r.map((c, ci) => <td key={ci} className="border px-[0.8em] py-[0.35em] align-top" style={{ borderColor: A }}><RichEditable value={c} onChange={(v) => onChange(rows.map((row, i) => (i === ri ? row.map((x, j) => (j === ci ? v : x)) : row)))} /></td>)}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+/** The assignment on screen as it prints: cover page in the theme colours, then the parts. */
+function AssignmentView({ d, th, info, edit, setDoc }: ViewProps) {
+  const lum = (c: string) => { const n = parseInt(c.slice(1), 16); return (0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255 }
+  const A = lum(th.bg) < 0.4 ? th.bg : th.accent, S = lum(th.bg) < 0.4 ? '#eef2ff' : th.soft
+  const rows: [string, string | undefined][] = [['শিক্ষার্থীর নাম', info.studentName], ['রোল', info.roll], ['শ্রেণি', info.className], ['শাখা', info.section], ['বিষয়', info.subject], ['শিক্ষকের নাম', info.teacher], ['প্রতিষ্ঠান', info.institution], ['জমার তারিখ', info.date]]
+  return (
+    <article className="doc-print space-y-5 rounded-xl border border-slate-200 bg-white p-6 text-slate-900 shadow-sm dark:border-slate-800 print:border-0 print:p-0 print:shadow-none">
+      <section className="space-y-5 [break-after:page]">
+        <div className="rounded-xl px-6 py-10 text-center text-white" style={{ background: A }}>
+          {info.institution && <p className="mb-3 text-xl font-bold">{info.institution}</p>}
+          <p className="text-sm opacity-90">অ্যাসাইনমেন্ট</p>
+          <RichEditable className="mt-1 block text-3xl font-bold" value={d.title} onChange={(v) => setDoc({ ...d, title: v })} />
+          <RichEditable className="mt-2 block opacity-90" value={d.subtitle} onChange={(v) => setDoc({ ...d, subtitle: v })} />
+        </div>
+        <table className="w-full border-collapse text-[15px]">
+          <tbody>{rows.map(([k, v]) => <tr key={k}><td className="w-1/3 border px-3 py-2 font-semibold" style={{ borderColor: A, background: S }}>{k}</td><td className="border px-3 py-2" style={{ borderColor: A }}>{v || ''}</td></tr>)}</tbody>
+        </table>
+      </section>
+      {d.sections.map((s, i) => {
+        const lay = s.layout ?? 'bullets', pts = s.points ?? [], pts2 = s.points2 ?? []
+        return (
+          <section key={i} className="space-y-2">
+            <h3 className="border-b-2 pb-1 text-lg font-bold" style={{ color: A, borderColor: A }}><RichEditable value={s.heading} onChange={(v) => edit(i, { heading: v })} /></h3>
+            {s.text && (lay === 'highlight'
+              ? <div className="rounded-r-lg border-l-4 px-4 py-3 font-semibold" style={{ borderColor: A, background: S }}><RichEditable multiline value={s.text} onChange={(v) => edit(i, { text: v })} /></div>
+              : <RichEditable multiline className="block whitespace-pre-line text-justify leading-relaxed" value={s.text} onChange={(v) => edit(i, { text: v })} />)}
+            {(lay === 'compare' || lay === 'two_column') && (pts.length || pts2.length)
+              ? <TableEdit th={th} print={{ accent: A, soft: S }} rows={[[s.label1 || ' ', s.label2 || ' '], ...Array.from({ length: Math.max(pts.length, pts2.length) }, (_, k) => [pts[k] ?? '', pts2[k] ?? ''])]}
+                  onChange={(r) => edit(i, { label1: r[0][0], label2: r[0][1], points: r.slice(1).map((x) => x[0]).filter((x) => plainText(x).trim()), points2: r.slice(1).map((x) => x[1]).filter((x) => plainText(x).trim()) })} />
+              : lay === 'table' && (s.table?.length ?? 0) > 1
+                ? <><TableEdit th={th} print={{ accent: A, soft: S }} rows={s.table!} onChange={(table) => edit(i, { table })} />{pts.length > 0 && <Bullets list={pts} onChange={(l) => edit(i, { points: l })} />}</>
+                : pts.length > 0 && <Bullets list={pts} numbered={lay === 'steps'} onChange={(l) => edit(i, { points: l })} />}
+          </section>
+        )
+      })}
+    </article>
+  )
+}
+
+/**
+ * Text changed in place with Word-like formatting: while focused it is the box the colour tools act on
+ * (data-editing), and on leaving it the formatted text is stored.
+ */
+function RichEditable({ value, onChange, className, style, multiline }: { value: string; onChange: (v: string) => void; className?: string; style?: CSSProperties; multiline?: boolean }) {
   const ref = useRef<HTMLElement>(null)
-  useEffect(() => { if (ref.current && ref.current.innerText !== value) ref.current.innerText = value }, [value])
+  const focused = useRef(false)
+  useLayoutEffect(() => { if (ref.current && !focused.current) ref.current.innerHTML = toEditHtml(value) }, [value])
   const Tag = (multiline ? 'div' : 'span') as 'span'
-  return <Tag ref={ref} contentEditable="plaintext-only" suppressContentEditableWarning className={`rounded outline-none focus:bg-brand-50/60 focus:ring-1 focus:ring-brand-300 dark:focus:bg-brand-500/10 ${className ?? ''}`}
-    onBlur={(e) => { const v = (e.currentTarget as HTMLElement).innerText.trim(); if (v !== value) onChange(v) }}
+  return <Tag ref={ref} contentEditable suppressContentEditableWarning style={style}
+    className={cx('rounded outline-none focus:ring-1 focus:ring-brand-300', multiline && 'whitespace-pre-line', className)}
+    onFocus={(e) => { focused.current = true; document.querySelectorAll('[data-editing]').forEach((x) => x !== e.currentTarget && x.removeAttribute('data-editing')); e.currentTarget.setAttribute('data-editing', '') }}
+    onBlur={(e) => {
+      if ((e.relatedTarget as HTMLElement | null)?.closest?.('[data-rich-tools]')) return
+      focused.current = false
+      const el = e.currentTarget as HTMLElement
+      el.removeAttribute('data-editing')
+      const v = fromEditDom(el).trim()
+      if (v !== value) onChange(v)
+    }}
+    onPaste={(e) => { e.preventDefault(); document.execCommand('insertText', false, e.clipboardData.getData('text/plain')) }}
     onKeyDown={(e) => { if (!multiline && e.key === 'Enter') { e.preventDefault(); (e.currentTarget as HTMLElement).blur() } }} />
 }

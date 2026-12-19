@@ -1,79 +1,239 @@
 // Slides (.pptx, editable text) and assignments (.docx) made by the AI from a topic.
-import type { AiDoc } from '../../../shared/types.ts'
+// Both follow the chosen theme and each part's layout, like the on-screen preview.
+import type { AiDoc, DocSection } from '../../../shared/types.ts'
+import { type DocTheme, hex } from './docThemes.ts'
+import { richRuns, plainText, type RichStyle } from './rich.ts'
 
 // Unicode Bangla font that ships with Windows; PowerPoint and Word fall back on other systems
 const BN_FONT = 'Nirmala UI'
 
-export interface DocInfo { className: string; subject: string; teacher: string; institution: string; studentName?: string }
+export interface DocInfo {
+  className: string; subject: string; teacher: string; institution: string
+  studentName?: string; roll?: string; section?: string; date?: string
+  /** add a closing "thank you" slide */
+  thanks?: boolean
+}
 
-/** 16:9 slides: a title slide, then one slide per section with bullets and speaker notes. */
-export async function slidesPptx(d: AiDoc, info: DocInfo): Promise<Blob> {
+const layoutOf = (s: DocSection) => s.layout ?? 'bullets'
+const nonEmpty = (xs: string[] | undefined) => (xs ?? []).filter((x) => plainText(x).trim())
+
+/** A light page needs a dark accent for print: dark themes use their background colour instead. */
+function lum(c: string) {
+  const n = parseInt(c.replace('#', ''), 16)
+  return (0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255
+}
+export const printAccent = (th: DocTheme) => (lum(th.bg) < 0.4 ? th.bg : th.accent)
+export const printSoft = (th: DocTheme) => (lum(th.bg) < 0.4 ? '#eef2ff' : th.soft)
+
+// ---------- PowerPoint ----------
+type PRun = { text: string; options?: Record<string, unknown> }
+
+/** One paragraph of rich text as pptx runs; `para` options (bullet, align…) go on every run of it. */
+function pRuns(text: string, para: Record<string, unknown> = {}, last = true): PRun[] {
+  const rs = richRuns(text)
+  return rs.map((r, i) => {
+    const st: RichStyle = r.style ?? {}
+    return {
+      text: r.text,
+      options: {
+        ...para,
+        ...(st.color ? { color: hex(st.color) } : {}),
+        ...(st.highlight ? { highlight: hex(st.highlight) } : {}),
+        ...(st.bold ? { bold: true } : {}),
+        ...(st.italic ? { italic: true } : {}),
+        ...(st.underline ? { underline: { style: 'sng' } } : {}),
+        ...(i === rs.length - 1 && !last ? { breakLine: true } : {}),
+      },
+    }
+  })
+}
+const bulletRuns = (pts: string[], extra: Record<string, unknown> = {}) =>
+  pts.flatMap((x, i) => pRuns(x, { bullet: { indent: 22 }, paraSpaceAfter: 8, ...extra }, i === pts.length - 1))
+
+/** 16:9 slides: a title slide, one slide per section in its layout, an optional closing slide. */
+export async function slidesPptx(d: AiDoc, info: DocInfo, th: DocTheme): Promise<Blob> {
   const { default: PptxGenJS } = await import('pptxgenjs')
   const p = new PptxGenJS()
   p.layout = 'LAYOUT_WIDE' // 13.33 × 7.5 in
-  p.title = d.title
-  const BRAND = '4F46E5', INK = '1E293B', MUTED = '64748B'
+  p.title = plainText(d.title)
+  const W = 13.33, H = 7.5
+  const A = hex(th.accent), S = hex(th.soft), INK = hex(th.ink), BG = hex(th.bg), ON = hex(th.onAccent)
+  const F = { fontFace: BN_FONT }
+
+  const deco = (sl: ReturnType<typeof p.addSlide>) => {
+    if (th.deco === 'band') { sl.addShape('rect', { x: 0, y: 0, w: W, h: 0.16, fill: { color: A }, line: { color: A } }); sl.addShape('rect', { x: 0, y: H - 0.08, w: W, h: 0.08, fill: { color: S }, line: { color: S } }) }
+    if (th.deco === 'bar') sl.addShape('rect', { x: 0, y: 0, w: 0.22, h: H, fill: { color: A }, line: { color: A } })
+    if (th.deco === 'circles') { sl.addShape('ellipse', { x: W - 1.6, y: -0.9, w: 2.6, h: 2.6, fill: { color: S }, line: { color: S } }); sl.addShape('ellipse', { x: W - 0.9, y: 1.1, w: 1.1, h: 1.1, fill: { color: A, transparency: 70 }, line: { color: A, transparency: 70 } }) }
+    if (th.deco === 'corner') sl.addShape('rtTriangle', { x: W - 2.2, y: H - 1.6, w: 2.2, h: 1.6, flipH: true, fill: { color: S }, line: { color: S } })
+  }
   p.defineSlideMaster({
-    title: 'BODY', background: { color: 'FFFFFF' },
-    objects: [
-      { rect: { x: 0, y: 0, w: 13.33, h: 0.12, fill: { color: BRAND } } },
-      { text: { text: [info.institution, info.subject].filter(Boolean).join(' · '), options: { x: 0.5, y: 7.0, w: 9, h: 0.35, fontFace: BN_FONT, fontSize: 11, color: MUTED } } },
-    ],
-    slideNumber: { x: 12.3, y: 7.0, w: 0.6, h: 0.35, fontFace: BN_FONT, fontSize: 11, color: MUTED },
+    title: 'BODY', background: { color: BG },
+    objects: [{ text: { text: [info.institution, info.subject].filter(Boolean).join(' · '), options: { ...F, x: 0.6, y: 7.0, w: 9, h: 0.35, fontSize: 11, color: INK, transparency: 40 } } }],
+    slideNumber: { x: 12.3, y: 7.0, w: 0.6, h: 0.35, ...F, fontSize: 11, color: INK },
   })
 
+  // title slide
   const t = p.addSlide()
-  t.background = { color: BRAND }
-  t.addText(d.title, { x: 0.8, y: 2.0, w: 11.7, h: 1.6, fontFace: BN_FONT, fontSize: 40, bold: true, color: 'FFFFFF', valign: 'middle' })
+  t.background = { color: A }
+  t.addShape('ellipse', { x: W - 4.2, y: -1.8, w: 6, h: 6, fill: { color: ON, transparency: 88 }, line: { color: ON, transparency: 88 } })
+  t.addShape('ellipse', { x: -1.2, y: H - 2.2, w: 3.4, h: 3.4, fill: { color: ON, transparency: 90 }, line: { color: ON, transparency: 90 } })
+  t.addText(pRuns(d.title), { ...F, x: 0.8, y: 1.9, w: 11, h: 1.7, fontSize: 42, bold: true, color: ON, valign: 'middle' })
   const sub = d.subtitle || [info.className, info.subject].filter(Boolean).join(' · ')
-  if (sub) t.addText(sub, { x: 0.8, y: 3.7, w: 11.7, h: 0.7, fontFace: BN_FONT, fontSize: 22, color: 'E0E7FF' })
-  const by = [info.teacher, info.institution].filter(Boolean).join('\n')
-  if (by) t.addText(by, { x: 0.8, y: 5.4, w: 11.7, h: 1.0, fontFace: BN_FONT, fontSize: 16, color: 'E0E7FF' })
+  if (sub) t.addText(pRuns(sub), { ...F, x: 0.8, y: 3.65, w: 11, h: 0.7, fontSize: 22, color: ON, transparency: 15 })
+  const by = [info.teacher, info.institution, info.date].filter(Boolean).join('\n')
+  if (by) t.addText(by, { ...F, x: 0.8, y: 5.2, w: 11, h: 1.3, fontSize: 16, color: ON, transparency: 15 })
 
   for (const s of d.sections) {
     const sl = p.addSlide({ masterName: 'BODY' })
-    sl.addText(s.heading, { x: 0.6, y: 0.35, w: 12.1, h: 0.9, fontFace: BN_FONT, fontSize: 30, bold: true, color: BRAND })
-    const body = s.points.length
-      ? s.points.map((x) => ({ text: x, options: { bullet: { indent: 24 }, paraSpaceAfter: 10 } }))
-      : [{ text: s.text, options: {} }]
-    sl.addText(body, { x: 0.8, y: 1.45, w: 11.7, h: 5.3, fontFace: BN_FONT, fontSize: s.points.length > 5 ? 20 : 24, color: INK, valign: 'top', fit: 'shrink' })
-    if (s.notes) sl.addNotes(s.notes)
+    deco(sl)
+    const x0 = th.deco === 'bar' ? 0.75 : 0.6
+    const cw = W - x0 - 0.6
+    sl.addText(pRuns(s.heading), { ...F, x: x0, y: 0.38, w: cw - 1.2, h: 0.95, fontSize: 30, bold: true, color: A, valign: 'middle' })
+    const top = 1.5, bh = 5.3
+    const pts = nonEmpty(s.points), pts2 = nonEmpty(s.points2)
+    const size = (n: number) => (n > 6 ? 17 : n > 4 ? 20 : 22)
+    const lay = layoutOf(s)
+
+    if (lay === 'highlight') {
+      const big = s.text || pts[0] || ''
+      sl.addShape('roundRect', { x: x0, y: top + 0.1, w: cw, h: 2.3, fill: { color: S }, line: { color: A, width: 2 }, rectRadius: 0.15 })
+      sl.addText(pRuns(big, { align: 'center' }), { ...F, x: x0 + 0.3, y: top + 0.15, w: cw - 0.6, h: 2.2, fontSize: 28, bold: true, color: INK, valign: 'middle', fit: 'shrink' })
+      const rest = s.text ? pts : pts.slice(1)
+      if (rest.length) sl.addText(bulletRuns(rest), { ...F, x: x0 + 0.2, y: top + 2.65, w: cw - 0.4, h: bh - 2.7, fontSize: 20, color: INK, valign: 'top', fit: 'shrink' })
+    } else if (lay === 'steps' && pts.length && pts.length <= 5) {
+      const n = pts.length, gap = cw / n
+      sl.addShape('line', { x: x0 + gap / 2, y: top + 0.75, w: cw - gap, h: 0, line: { color: A, width: 3 } })
+      pts.forEach((x, i) => {
+        const cx = x0 + gap * i + gap / 2
+        sl.addShape('ellipse', { x: cx - 0.5, y: top + 0.25, w: 1, h: 1, fill: { color: A }, line: { color: BG, width: 3 } })
+        sl.addText(String(i + 1), { ...F, x: cx - 0.5, y: top + 0.25, w: 1, h: 1, fontSize: 24, bold: true, color: ON, align: 'center', valign: 'middle' })
+        sl.addShape('roundRect', { x: cx - gap / 2 + 0.1, y: top + 1.55, w: gap - 0.2, h: bh - 1.7, fill: { color: S }, line: { color: S }, rectRadius: 0.1 })
+        sl.addText(pRuns(x, { align: 'center' }), { ...F, x: cx - gap / 2 + 0.2, y: top + 1.65, w: gap - 0.4, h: bh - 1.9, fontSize: n > 4 ? 16 : 18, color: INK, valign: 'top', fit: 'shrink' })
+      })
+    } else if ((lay === 'compare' || lay === 'two_column') && (pts.length || pts2.length)) {
+      const w2 = (cw - 0.35) / 2
+      ;[[s.label1, pts, A, ON], [s.label2, pts2, lay === 'compare' ? INK : A, lay === 'compare' ? BG : ON]].forEach(([label, list, fill, fg], k) => {
+        const x = x0 + k * (w2 + 0.35)
+        sl.addShape('roundRect', { x, y: top, w: w2, h: bh, fill: { color: S }, line: { color: S }, rectRadius: 0.12 })
+        sl.addShape('rect', { x, y: top, w: w2, h: 0.75, fill: { color: fill as string }, line: { color: fill as string } })
+        sl.addText(pRuns((label as string) || ''), { ...F, x: x + 0.2, y: top, w: w2 - 0.4, h: 0.75, fontSize: 20, bold: true, color: fg as string, valign: 'middle' })
+        const l = list as string[]
+        if (l.length) sl.addText(bulletRuns(l), { ...F, x: x + 0.2, y: top + 0.9, w: w2 - 0.4, h: bh - 1.05, fontSize: size(Math.max(pts.length, pts2.length)), color: INK, valign: 'top', fit: 'shrink' })
+      })
+    } else if (lay === 'table' && (s.table?.length ?? 0) > 1) {
+      const rows = s.table!.map((r, ri) => r.map((c) => ({
+        text: pRuns(c),
+        options: ri === 0 ? { bold: true, color: ON, fill: { color: A } } : { color: INK, fill: { color: ri % 2 ? BG : S } },
+      })))
+      const big = rows.length > 6 || (rows[0]?.length ?? 0) > 3
+      sl.addTable(rows as never, { ...F, x: x0, y: top + 0.1, w: cw, fontSize: big ? 15 : 18, border: { type: 'solid', pt: 1, color: A }, valign: 'middle', margin: 0.08 })
+    } else {
+      // bullets (also steps with many items, as a numbered list)
+      const runs: PRun[] = []
+      if (s.text) runs.push(...pRuns(s.text, { paraSpaceAfter: 10 }, !pts.length))
+      if (lay === 'steps') runs.push(...pts.flatMap((x, i) => pRuns(x, { bullet: { type: 'number' }, paraSpaceAfter: 8 }, i === pts.length - 1)))
+      else runs.push(...bulletRuns(pts))
+      if (runs.length) sl.addText(runs, { ...F, x: x0 + 0.1, y: top, w: cw - 0.2, h: bh, fontSize: size(pts.length + (s.text ? 2 : 0)), color: INK, valign: 'top', fit: 'shrink' })
+    }
+    if (s.notes) sl.addNotes(plainText(s.notes))
+  }
+
+  if (info.thanks) {
+    const e = p.addSlide()
+    e.background = { color: A }
+    e.addText('ধন্যবাদ', { ...F, x: 0, y: 2.6, w: W, h: 1.4, fontSize: 54, bold: true, color: ON, align: 'center' })
+    const q = [info.teacher, info.institution].filter(Boolean).join(' · ')
+    if (q) e.addText(q, { ...F, x: 0, y: 4.1, w: W, h: 0.6, fontSize: 18, color: ON, align: 'center', transparency: 15 })
   }
   return (await p.write({ outputType: 'blob' })) as Blob
 }
 
-/** Assignment as a Word file: a cover block, then each section with its paragraphs and points. */
-export async function assignmentDocx(d: AiDoc, info: DocInfo): Promise<Blob> {
-  const { Document, Packer, Paragraph, TextRun, AlignmentType, HeadingLevel, Table, TableRow, TableCell, WidthType, BorderStyle } = await import('docx')
+// ---------- Word ----------
+/** Assignment as a Word file: a cover page in the theme colours, then each part in its layout. */
+export async function assignmentDocx(d: AiDoc, info: DocInfo, th: DocTheme): Promise<Blob> {
+  const { Document, Packer, Paragraph, TextRun, AlignmentType, HeadingLevel, Table, TableRow, TableCell, WidthType, BorderStyle, ShadingType, UnderlineType, PageBreak } = await import('docx')
+  const A = hex(printAccent(th)), S = hex(printSoft(th))
   const font = { ascii: BN_FONT, hAnsi: BN_FONT, cs: BN_FONT, eastAsia: BN_FONT }
-  const run = (text: string, o: { bold?: boolean; size?: number; color?: string } = {}) => new TextRun({ text, font, size: (o.size ?? 12) * 2, bold: o.bold, color: o.color })
-  const para = (text: string, o: { bold?: boolean; size?: number; center?: boolean; after?: number } = {}) =>
-    new Paragraph({ children: [run(text, o)], alignment: o.center ? AlignmentType.CENTER : AlignmentType.JUSTIFIED, spacing: { after: o.after ?? 120, line: 300 } })
-  const none = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' }
-  const cell = (label: string, value: string) => new TableCell({
-    width: { size: 50, type: WidthType.PERCENTAGE },
-    borders: { top: none, bottom: none, left: none, right: none },
-    children: [new Paragraph({ children: [run(`${label}: `, { bold: true }), run(value || '................................')] })],
+  type O = { bold?: boolean; size?: number; color?: string }
+  const runs = (text: string, o: O = {}) => richRuns(text).map((r) => {
+    const st: RichStyle = r.style ?? {}
+    return new TextRun({
+      text: r.text, font, size: (o.size ?? 12) * 2, bold: o.bold || st.bold, italics: st.italic,
+      color: st.color ? hex(st.color) : o.color,
+      ...(st.highlight ? { shading: { type: ShadingType.CLEAR, color: 'auto', fill: hex(st.highlight) } } : {}),
+      ...(st.underline ? { underline: { type: UnderlineType.SINGLE } } : {}),
+    })
   })
+  const para = (text: string, o: O & { center?: boolean; after?: number } = {}) =>
+    new Paragraph({ children: runs(text, o), alignment: o.center ? AlignmentType.CENTER : AlignmentType.JUSTIFIED, spacing: { after: o.after ?? 120, line: 300 } })
+  const line = { style: BorderStyle.SINGLE, size: 6, color: A }
+  const none = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' }
+  const fill = (c: string) => ({ type: ShadingType.CLEAR, color: 'auto', fill: c })
+  const cellP = (text: string, o: O = {}) => new Paragraph({ children: runs(text, o), spacing: { before: 60, after: 60 } })
 
-  const children = [
-    ...(info.institution ? [para(info.institution, { bold: true, size: 16, center: true, after: 60 })] : []),
-    para(d.title, { bold: true, size: 18, center: true, after: 60 }),
-    ...(d.subtitle ? [para(d.subtitle, { size: 13, center: true, after: 240 })] : []),
+  // cover page
+  const coverRows: [string, string][] = [
+    ['শিক্ষার্থীর নাম', info.studentName ?? ''], ['রোল', info.roll ?? ''], ['শ্রেণি', info.className], ['শাখা', info.section ?? ''],
+    ['বিষয়', info.subject], ['শিক্ষকের নাম', info.teacher], ['প্রতিষ্ঠান', info.institution], ['জমার তারিখ', info.date ?? ''],
+  ]
+  const children: (InstanceType<typeof Paragraph> | InstanceType<typeof Table>)[] = [
     new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
       borders: { top: none, bottom: none, left: none, right: none, insideHorizontal: none, insideVertical: none },
-      rows: [
-        new TableRow({ children: [cell('শিক্ষার্থীর নাম', info.studentName ?? ''), cell('শ্রেণি', info.className)] }),
-        new TableRow({ children: [cell('রোল', ''), cell('বিষয়', info.subject)] }),
-      ],
+      rows: [new TableRow({ children: [new TableCell({
+        shading: fill(A), margins: { top: 500, bottom: 500, left: 400, right: 400 },
+        children: [
+          ...(info.institution ? [new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 200 }, children: [new TextRun({ text: info.institution, font, size: 30, bold: true, color: 'FFFFFF' })] })] : []),
+          new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 120 }, children: [new TextRun({ text: 'অ্যাসাইনমেন্ট', font, size: 24, color: 'FFFFFF' })] }),
+          new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 120 }, children: richRuns(d.title).map((r) => new TextRun({ text: r.text, font, size: 44, bold: true, color: 'FFFFFF' })) }),
+          ...(d.subtitle ? [new Paragraph({ alignment: AlignmentType.CENTER, children: [new TextRun({ text: plainText(d.subtitle), font, size: 26, color: 'FFFFFF' })] })] : []),
+        ],
+      })] })],
     }),
-    para('', { after: 120 }),
+    new Paragraph({ spacing: { after: 400 }, children: [] }),
+    new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      borders: { top: line, bottom: line, left: line, right: line, insideHorizontal: line, insideVertical: line },
+      rows: coverRows.map(([k, v]) => new TableRow({ children: [
+        new TableCell({ width: { size: 32, type: WidthType.PERCENTAGE }, shading: fill(S), margins: { left: 120, right: 120 }, children: [cellP(k, { bold: true })] }),
+        new TableCell({ width: { size: 68, type: WidthType.PERCENTAGE }, margins: { left: 120, right: 120 }, children: [cellP(v || ' ')] }),
+      ] })),
+    }),
+    new Paragraph({ children: [new PageBreak()] }),
   ]
+
+  const table = (rows: string[][]) => new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    borders: { top: line, bottom: line, left: line, right: line, insideHorizontal: line, insideVertical: line },
+    rows: rows.map((r, ri) => new TableRow({ children: r.map((c) => new TableCell({
+      shading: ri === 0 ? fill(A) : ri % 2 ? undefined : fill(S), margins: { left: 100, right: 100 },
+      children: [cellP(c, ri === 0 ? { bold: true, color: 'FFFFFF' } : {})],
+    })) })),
+  })
   for (const s of d.sections) {
-    children.push(new Paragraph({ heading: HeadingLevel.HEADING_2, spacing: { before: 240, after: 120 }, children: [run(s.heading, { bold: true, size: 14, color: '312E81' })] }))
-    for (const line of s.text.split(/\n+/).filter((x) => x.trim())) children.push(para(line.trim()))
-    for (const pt of s.points) children.push(new Paragraph({ bullet: { level: 0 }, spacing: { after: 80 }, children: [run(pt)] }))
+    children.push(new Paragraph({
+      heading: HeadingLevel.HEADING_2, spacing: { before: 300, after: 140 },
+      border: { bottom: { style: BorderStyle.SINGLE, size: 8, color: A, space: 2 } },
+      children: runs(s.heading, { bold: true, size: 15, color: A }),
+    }))
+    const lay = layoutOf(s), pts = nonEmpty(s.points), pts2 = nonEmpty(s.points2)
+    if (lay === 'highlight' && s.text) {
+      children.push(new Paragraph({
+        shading: fill(S), border: { left: { style: BorderStyle.SINGLE, size: 24, color: A, space: 8 } },
+        spacing: { before: 80, after: 160, line: 320 }, indent: { left: 200, right: 200 }, children: runs(s.text, { bold: true, size: 13 }),
+      }))
+    } else for (const ln of s.text.split(/\n+/).filter((x) => x.trim())) children.push(para(ln.trim()))
+    if ((lay === 'compare' || lay === 'two_column') && (pts.length || pts2.length)) {
+      const n = Math.max(pts.length, pts2.length)
+      children.push(table([[s.label1 || ' ', s.label2 || ' '], ...Array.from({ length: n }, (_, i) => [pts[i] ?? '', pts2[i] ?? ''])]))
+      children.push(new Paragraph({ spacing: { after: 120 }, children: [] }))
+    } else if (lay === 'table' && (s.table?.length ?? 0) > 1) {
+      children.push(table(s.table!))
+      children.push(new Paragraph({ spacing: { after: 120 }, children: [] }))
+      for (const pt of pts) children.push(new Paragraph({ bullet: { level: 0 }, spacing: { after: 80 }, children: runs(pt) }))
+    } else if (lay === 'steps') {
+      pts.forEach((pt, i) => children.push(new Paragraph({ spacing: { after: 80 }, indent: { left: 360, hanging: 360 }, children: [new TextRun({ text: `${'০১২৩৪৫৬৭৮৯'.split('').reduce((t, d, k) => t.replaceAll(String(k), d), String(i + 1))}. `, font, size: 24, bold: true, color: A }), ...runs(pt)] })))
+    } else for (const pt of pts) children.push(new Paragraph({ bullet: { level: 0 }, spacing: { after: 80 }, children: runs(pt) }))
   }
   const doc = new Document({
     styles: { default: { document: { run: { font: BN_FONT, size: 24 } } } },

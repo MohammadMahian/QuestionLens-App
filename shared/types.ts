@@ -97,9 +97,25 @@ export interface AiQuestion {
 export interface AiResult { questions: AiQuestion[]; other_text: string }
 
 /** Slides and assignments: a title and sections (a slide, or a part of the assignment). */
-export interface DocSection { heading: string; points: string[]; text: string; notes: string }
+/** How one slide (or one part of an assignment) is laid out; the AI picks one that suits the content. */
+export type DocLayout = 'bullets' | 'two_column' | 'compare' | 'steps' | 'table' | 'highlight'
+export const DOC_LAYOUTS: DocLayout[] = ['bullets', 'two_column', 'compare', 'steps', 'table', 'highlight']
+export interface DocSection {
+  heading: string; points: string[]; text: string; notes: string
+  /** missing in documents made before layouts existed: treat as 'bullets' */
+  layout?: DocLayout
+  /** second column for two_column / compare, with a title over each column */
+  points2?: string[]; label1?: string; label2?: string
+  /** rows of a table; the first row is the header */
+  table?: string[][]
+}
 export interface AiDoc { title: string; subtitle: string; sections: DocSection[]; other_text: string }
-export interface DocRequest { kind: 'slides' | 'assignment'; className: string; subject: string; topic: string; count: number; notes: string; studentName?: string }
+export interface DocRequest {
+  kind: 'slides' | 'assignment'; className: string; subject: string; topic: string; count: number; notes: string; studentName?: string
+  /** answers to the questions asked before making it */
+  language?: 'bn' | 'en'; depth?: 'short' | 'detailed'
+  extras?: { assessment?: boolean; homework?: boolean; table?: boolean; references?: boolean; examples?: boolean }
+}
 
 export const DOC_SCHEMA = {
   type: 'object',
@@ -113,8 +129,18 @@ export const DOC_SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['heading', 'points', 'text', 'notes'],
-        properties: { heading: { type: 'string' }, points: { type: 'array', items: { type: 'string' } }, text: { type: 'string' }, notes: { type: 'string' } },
+        required: ['heading', 'layout', 'points', 'points2', 'label1', 'label2', 'table', 'text', 'notes'],
+        properties: {
+          heading: { type: 'string' },
+          layout: { type: 'string', enum: ['bullets', 'two_column', 'compare', 'steps', 'table', 'highlight'] },
+          points: { type: 'array', items: { type: 'string' } },
+          points2: { type: 'array', items: { type: 'string' } },
+          label1: { type: 'string' },
+          label2: { type: 'string' },
+          table: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+          text: { type: 'string' },
+          notes: { type: 'string' },
+        },
       },
     },
     other_text: { type: 'string' },
