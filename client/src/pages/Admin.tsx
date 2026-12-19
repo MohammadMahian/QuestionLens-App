@@ -287,7 +287,7 @@ function dayLabel(day: string, lang: 'bn' | 'en') {
   return lang === 'bn' ? `${uiNum(d)} ${['জানু.', 'ফেব্রু.', 'মার্চ', 'এপ্রি.', 'মে', 'জুন', 'জুলা.', 'আগ.', 'সেপ্টে.', 'অক্টো.', 'নভে.', 'ডিসে.'][m]}` : `${d} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m]}`
 }
 
-interface Stats { users: number; activeUsers: number; questions: number; sharedQuestions: number; papers: number; aiToday: number; aiFailedToday: number; bySubject: { subject: string; n: number }[]; byType: { type: string; n: number }[]; aiByDay: { day: string; ok: number; failed: number }[]; defaultAiLimit: number; newFeedback: number; autoOff: { name: string; model: string; reason: string | null }[]; enabledProviders: number; pendingSubs: number; limitRequests: number }
+interface Stats { users: number; activeUsers: number; questions: number; sharedQuestions: number; papers: number; aiToday: number; aiFailedToday: number; bySubject: { subject: string; n: number }[]; byType: { type: string; n: number }[]; aiByDay: { day: string; ok: number; failed: number }[]; defaultAiLimit: number; newFeedback: number; autoOff: { name: string; model: string; reason: string | null }[]; stuck: { name: string; model: string; since: number; error: string | null }[]; enabledProviders: number; pendingSubs: number; limitRequests: number }
 
 function Dashboard() {
   const t = useT()
@@ -307,6 +307,11 @@ function Dashboard() {
   const go = (x: Tab) => { location.hash = `#/${x}` }
   const alerts = [
     ...(s.enabledProviders === 0 ? [{ tone: 'red', text: t('কোনো AI মডেল চালু নেই — শিক্ষকরা প্রশ্ন বানাতে পারবেন না', 'No AI model is on — teachers cannot generate questions'), tab: 'ai' as Tab }] : []),
+    ...(s.stuck ?? []).map((m) => {
+      const days = Math.floor((Date.now() - m.since) / 86400000)
+      const why = (m.error ?? '').split(':')[0]
+      return { tone: 'red', text: t(`"${m.name}" (${m.model}) ${uiNum(days)} দিন ধরে কাজ করছে না${why ? ` (${why})` : ''}। ঠিক করুন বা বন্ধ করুন।`, `"${m.name}" (${m.model}) has not worked for ${days} days${why ? ` (${why})` : ''}. Fix it or switch it off.`), tab: 'ai' as Tab }
+    }),
     ...s.autoOff.map((m) => ({ tone: 'amber', text: t(`"${m.name}" (${m.model}) বারবার ব্যর্থ হওয়ায় নিজে থেকে বন্ধ হয়েছে`, `"${m.name}" (${m.model}) was switched off after repeated failures`), tab: 'ai' as Tab })),
     ...(s.pendingSubs ? [{ tone: 'brand', text: t(`${uiNum(s.pendingSubs)}টি পেমেন্ট অনুমোদনের অপেক্ষায়`, `${s.pendingSubs} payment(s) waiting for approval`), tab: 'plans' as Tab }] : []),
     ...(s.limitRequests ? [{ tone: 'brand', text: t(`${uiNum(s.limitRequests)} জন শিক্ষক বেশি ফ্রি লিমিট চেয়েছেন`, `${s.limitRequests} teacher(s) asked for a higher free limit`), tab: 'users' as Tab }] : []),

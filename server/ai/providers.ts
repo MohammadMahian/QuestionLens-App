@@ -111,17 +111,24 @@ async function callOpenAi(p: ProviderConfig, c: AiCall): Promise<AiOutput> {
   // without max_tokens some servers use a small default and cut the JSON off mid-way
   const r = c.reasoning ?? 'off'
   const think = /openrouter\.ai/.test(p.baseUrl) && r !== 'default' ? { reasoning: r === 'off' ? { enabled: false } : { effort: 'low' } } : {}
-  const base = { model: p.model, messages, max_tokens: 16000, ...think }
+  let base: Record<string, unknown> = { model: p.model, messages, max_tokens: 16000, ...think }
+  const schema = { type: 'json_schema', json_schema: { name: c.doc ? 'document' : 'questions', strict: true, schema: (c.doc ? DOC_SCHEMA : AI_SCHEMA) as unknown as Record<string, unknown> } }
+  const ask = (format: Record<string, unknown>) =>
+    client.chat.completions.create({ ...base, response_format: format } as unknown as Parameters<typeof client.chat.completions.create>[0], { signal: c.signal }) as Promise<import('openai').OpenAI.Chat.ChatCompletion>
+  // Some OpenAI-compatible servers only know json_object; retry once with that.
+  const withPlainJson = async (err: unknown) => {
+    if ((err as { status?: number }).status !== 400 || p.kind === 'openai') throw err
+    return ask({ type: 'json_object' })
+  }
   let res
   try {
-    res = await client.chat.completions.create({
-      ...base,
-      response_format: { type: 'json_schema', json_schema: { name: c.doc ? 'document' : 'questions', strict: true, schema: (c.doc ? DOC_SCHEMA : AI_SCHEMA) as unknown as Record<string, unknown> } },
-    }, { signal: c.signal })
+    res = await ask(schema)
   } catch (err) {
-    // Some OpenAI-compatible servers only know json_object; retry once with that.
-    if ((err as { status?: number }).status !== 400 || p.kind === 'openai') throw err
-    res = await client.chat.completions.create({ ...base, response_format: { type: 'json_object' } }, { signal: c.signal })
+    // some models cannot turn thinking off: ask again with light thinking
+    if (/reasoning is mandatory/i.test(String((err as Error)?.message)) && 'reasoning' in base) {
+      base = { ...base, reasoning: { effort: 'low' } }
+      try { res = await ask(schema) } catch (e2) { res = await withPlainJson(e2) }
+    } else res = await withPlainJson(err)
   }
   const choice = res.choices[0]
   if (choice?.finish_reason === 'length') throw new AiError('max_tokens', 'উত্তর অনেক বড় হয়ে গেছে — কম প্রশ্ন দিয়ে আবার চেষ্টা করুন')

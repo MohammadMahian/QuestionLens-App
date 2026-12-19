@@ -319,6 +319,14 @@ admin.get('/stats', (_req, res) => {
     // what needs the admin's eye: unread feedback, models the system switched off, users with no AI model
     newFeedback: n("SELECT COUNT(*) n FROM feedback WHERE status = 'new'"),
     autoOff: db.prepare('SELECT name, model, auto_off_reason reason FROM providers WHERE enabled = 0 AND auto_off_at IS NOT NULL ORDER BY auto_off_at DESC LIMIT 5').all(),
+    // switched-on models that have failed every call for more than 2 days (since their last success, or ever)
+    stuck: db.prepare(`SELECT p.name, p.model, f.since,
+        (SELECT substr(error, 1, 120) FROM ai_usage WHERE provider_id = p.id AND ok = 0 ORDER BY created_at DESC LIMIT 1) error
+      FROM providers p
+      JOIN (SELECT u.provider_id, MIN(u.created_at) since FROM ai_usage u
+            WHERE u.ok = 0 AND u.created_at > COALESCE((SELECT MAX(created_at) FROM ai_usage WHERE provider_id = u.provider_id AND ok = 1), 0)
+            GROUP BY u.provider_id) f ON f.provider_id = p.id
+      WHERE p.enabled = 1 AND f.since < ? ORDER BY f.since`).all(now() - 2 * 86400000),
     enabledProviders: n('SELECT COUNT(*) n FROM providers WHERE enabled = 1'),
     pendingSubs: n("SELECT COUNT(*) n FROM subscriptions WHERE status = 'pending'"),
     limitRequests: n('SELECT COUNT(*) n FROM users WHERE limit_request_at IS NOT NULL'),
