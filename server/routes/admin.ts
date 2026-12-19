@@ -335,8 +335,8 @@ admin.get('/plan-settings', (_req, res) => {
 admin.post('/mail-test', async (req, res) => {
   const to = String(req.body?.to ?? '').trim() || (getSetting('mail_user') ?? '')
   try {
-    const m = testMail('অ্যাডমিন')
-    await sendMail(to, `${getSetting('mail_from') || 'QuestionLens'} — পরীক্ষামূলক ইমেইল`, m.text, m.html)
+    const m = testMail('Admin')
+    await sendMail(to, `${getSetting('mail_from') || 'QuestionLens'} — Test email · পরীক্ষামূলক ইমেইল`, m.text, m.html)
     res.json({ ok: true })
   } catch (e) {
     // Gmail's own reason (wrong app password, 2-step off…) helps the admin fix it; no secret is in it

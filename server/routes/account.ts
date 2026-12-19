@@ -78,7 +78,7 @@ account.post('/password/forgot', async (req, res) => {
     const token = randomBytes(32).toString('base64url')
     db.prepare('INSERT INTO password_resets(token_hash, user_id, expires_at) VALUES(?, ?, ?)').run(sha(token), u.id, Date.now() + 3600_000)
     const m = resetMail(u.name, `${siteUrl(req)}/#/reset/${token}`)
-    try { await sendMail(u.email, `${getSetting('mail_from') || 'QuestionLens'} — পাসওয়ার্ড রিসেট করুন`, m.text, m.html) } catch (e) { console.error('reset mail failed:', (e as Error).message) }
+    try { await sendMail(u.email, `${getSetting('mail_from') || 'QuestionLens'} — Reset your password · পাসওয়ার্ড রিসেট`, m.text, m.html) } catch (e) { console.error('reset mail failed:', (e as Error).message) }
   }
   res.json({ ok: true, mail: true })
 })
@@ -122,7 +122,7 @@ async function sendCode(userId: number) {
   db.prepare('INSERT OR REPLACE INTO email_codes(user_id, email, code_hash, expires_at, tries) VALUES(?, ?, ?, ?, 0)')
     .run(userId, u.email.toLowerCase(), sha(userId + ':' + code), Date.now() + 15 * 60_000)
   const m = codeMail(u.name, code)
-  await sendMail(u.email, `${code} — ${getSetting('mail_from') || 'QuestionLens'} যাচাই কোড`, m.text, m.html)
+  await sendMail(u.email, `${code} — ${getSetting('mail_from') || 'QuestionLens'} verification code · যাচাই কোড`, m.text, m.html)
 }
 
 account.post('/me/email/send', requireUser, async (req, res) => {
