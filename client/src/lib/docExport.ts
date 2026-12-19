@@ -1,6 +1,6 @@
 // Slides (.pptx, editable text) and assignments (.docx) made by the AI from a topic.
 // Both follow the chosen theme and each part's layout, like the on-screen preview.
-import type { AiDoc, DocSection } from '../../../shared/types.ts'
+import type { AiDoc, DocSection, SlideAnim } from '../../../shared/types.ts'
 import { type DocTheme, hex } from './docThemes.ts'
 import { richRuns, plainText, type RichStyle } from './rich.ts'
 
@@ -51,7 +51,8 @@ const bulletRuns = (pts: string[], extra: Record<string, unknown> = {}) =>
   pts.flatMap((x, i) => pRuns(x, { bullet: { indent: 22 }, paraSpaceAfter: 8, ...extra }, i === pts.length - 1))
 
 /** 16:9 slides: a title slide, one slide per section in its layout, an optional closing slide. */
-export async function slidesPptx(d: AiDoc, info: DocInfo, th: DocTheme): Promise<Blob> {
+/** withAnim: keep each slide's entrance animation (and a soft fade between slides); false makes a still file. */
+export async function slidesPptx(d: AiDoc, info: DocInfo, th: DocTheme, withAnim = true, lang: 'bn' | 'en' = 'bn'): Promise<Blob> {
   const { default: PptxGenJS } = await import('pptxgenjs')
   const p = new PptxGenJS()
   p.layout = 'LAYOUT_WIDE' // 13.33 × 7.5 in
@@ -93,32 +94,33 @@ export async function slidesPptx(d: AiDoc, info: DocInfo, th: DocTheme): Promise
     const pts = nonEmpty(s.points), pts2 = nonEmpty(s.points2)
     const size = (n: number) => (n > 6 ? 17 : n > 4 ? 20 : 22)
     const lay = layoutOf(s)
+    const N = (g: number, p = false) => ({ objectName: `qa_${g}${p ? '_p' : ''}` })
 
     if (lay === 'highlight') {
       const big = s.text || pts[0] || ''
-      sl.addShape('roundRect', { x: x0, y: top + 0.1, w: cw, h: 2.3, fill: { color: S }, line: { color: A, width: 2 }, rectRadius: 0.15 })
-      sl.addText(pRuns(big, { align: 'center' }), { ...F, x: x0 + 0.3, y: top + 0.15, w: cw - 0.6, h: 2.2, fontSize: 28, bold: true, color: INK, valign: 'middle', fit: 'shrink' })
+      sl.addShape('roundRect', { ...N(0), x: x0, y: top + 0.1, w: cw, h: 2.3, fill: { color: S }, line: { color: A, width: 2 }, rectRadius: 0.15 })
+      sl.addText(pRuns(big, { align: 'center' }), { ...F, ...N(0), x: x0 + 0.3, y: top + 0.15, w: cw - 0.6, h: 2.2, fontSize: 28, bold: true, color: INK, valign: 'middle', fit: 'shrink' })
       const rest = s.text ? pts : pts.slice(1)
-      if (rest.length) sl.addText(bulletRuns(rest), { ...F, x: x0 + 0.2, y: top + 2.65, w: cw - 0.4, h: bh - 2.7, fontSize: 20, color: INK, valign: 'top', fit: 'shrink' })
+      if (rest.length) sl.addText(bulletRuns(rest), { ...F, ...N(1, true), x: x0 + 0.2, y: top + 2.65, w: cw - 0.4, h: bh - 2.7, fontSize: 20, color: INK, valign: 'top', fit: 'shrink' })
     } else if (lay === 'steps' && pts.length && pts.length <= 5) {
       const n = pts.length, gap = cw / n
       sl.addShape('line', { x: x0 + gap / 2, y: top + 0.75, w: cw - gap, h: 0, line: { color: A, width: 3 } })
       pts.forEach((x, i) => {
         const cx = x0 + gap * i + gap / 2
-        sl.addShape('ellipse', { x: cx - 0.5, y: top + 0.25, w: 1, h: 1, fill: { color: A }, line: { color: BG, width: 3 } })
-        sl.addText(String(i + 1), { ...F, x: cx - 0.5, y: top + 0.25, w: 1, h: 1, fontSize: 24, bold: true, color: ON, align: 'center', valign: 'middle' })
-        sl.addShape('roundRect', { x: cx - gap / 2 + 0.1, y: top + 1.55, w: gap - 0.2, h: bh - 1.7, fill: { color: S }, line: { color: S }, rectRadius: 0.1 })
-        sl.addText(pRuns(x, { align: 'center' }), { ...F, x: cx - gap / 2 + 0.2, y: top + 1.65, w: gap - 0.4, h: bh - 1.9, fontSize: n > 4 ? 16 : 18, color: INK, valign: 'top', fit: 'shrink' })
+        sl.addShape('ellipse', { ...N(i), x: cx - 0.5, y: top + 0.25, w: 1, h: 1, fill: { color: A }, line: { color: BG, width: 3 } })
+        sl.addText(String(i + 1), { ...F, ...N(i), x: cx - 0.5, y: top + 0.25, w: 1, h: 1, fontSize: 24, bold: true, color: ON, align: 'center', valign: 'middle' })
+        sl.addShape('roundRect', { ...N(i), x: cx - gap / 2 + 0.1, y: top + 1.55, w: gap - 0.2, h: bh - 1.7, fill: { color: S }, line: { color: S }, rectRadius: 0.1 })
+        sl.addText(pRuns(x, { align: 'center' }), { ...F, ...N(i), x: cx - gap / 2 + 0.2, y: top + 1.65, w: gap - 0.4, h: bh - 1.9, fontSize: n > 4 ? 16 : 18, color: INK, valign: 'top', fit: 'shrink' })
       })
     } else if ((lay === 'compare' || lay === 'two_column') && (pts.length || pts2.length)) {
       const w2 = (cw - 0.35) / 2
       ;[[s.label1, pts, A, ON], [s.label2, pts2, lay === 'compare' ? INK : A, lay === 'compare' ? BG : ON]].forEach(([label, list, fill, fg], k) => {
         const x = x0 + k * (w2 + 0.35)
-        sl.addShape('roundRect', { x, y: top, w: w2, h: bh, fill: { color: S }, line: { color: S }, rectRadius: 0.12 })
-        sl.addShape('rect', { x, y: top, w: w2, h: 0.75, fill: { color: fill as string }, line: { color: fill as string } })
-        sl.addText(pRuns((label as string) || ''), { ...F, x: x + 0.2, y: top, w: w2 - 0.4, h: 0.75, fontSize: 20, bold: true, color: fg as string, valign: 'middle' })
+        sl.addShape('roundRect', { ...N(k), x, y: top, w: w2, h: bh, fill: { color: S }, line: { color: S }, rectRadius: 0.12 })
+        sl.addShape('rect', { ...N(k), x, y: top, w: w2, h: 0.75, fill: { color: fill as string }, line: { color: fill as string } })
+        sl.addText(pRuns((label as string) || ''), { ...F, ...N(k), x: x + 0.2, y: top, w: w2 - 0.4, h: 0.75, fontSize: 20, bold: true, color: fg as string, valign: 'middle' })
         const l = list as string[]
-        if (l.length) sl.addText(bulletRuns(l), { ...F, x: x + 0.2, y: top + 0.9, w: w2 - 0.4, h: bh - 1.05, fontSize: size(Math.max(pts.length, pts2.length)), color: INK, valign: 'top', fit: 'shrink' })
+        if (l.length) sl.addText(bulletRuns(l), { ...F, ...N(k), x: x + 0.2, y: top + 0.9, w: w2 - 0.4, h: bh - 1.05, fontSize: size(Math.max(pts.length, pts2.length)), color: INK, valign: 'top', fit: 'shrink' })
       })
     } else if (lay === 'table' && (s.table?.length ?? 0) > 1) {
       const rows = s.table!.map((r, ri) => r.map((c) => ({
@@ -126,14 +128,14 @@ export async function slidesPptx(d: AiDoc, info: DocInfo, th: DocTheme): Promise
         options: ri === 0 ? { bold: true, color: ON, fill: { color: A } } : { color: INK, fill: { color: ri % 2 ? BG : S } },
       })))
       const big = rows.length > 6 || (rows[0]?.length ?? 0) > 3
-      sl.addTable(rows as never, { ...F, x: x0, y: top + 0.1, w: cw, fontSize: big ? 15 : 18, border: { type: 'solid', pt: 1, color: A }, valign: 'middle', margin: 0.08 })
+      sl.addTable(rows as never, { ...F, ...N(0), x: x0, y: top + 0.1, w: cw, fontSize: big ? 15 : 18, border: { type: 'solid', pt: 1, color: A }, valign: 'middle', margin: 0.08 })
     } else {
       // bullets (also steps with many items, as a numbered list)
       const runs: PRun[] = []
       if (s.text) runs.push(...pRuns(s.text, { paraSpaceAfter: 10 }, !pts.length))
       if (lay === 'steps') runs.push(...pts.flatMap((x, i) => pRuns(x, { bullet: { type: 'number' }, paraSpaceAfter: 8 }, i === pts.length - 1)))
       else runs.push(...bulletRuns(pts))
-      if (runs.length) sl.addText(runs, { ...F, x: x0 + 0.1, y: top, w: cw - 0.2, h: bh, fontSize: size(pts.length + (s.text ? 2 : 0)), color: INK, valign: 'top', fit: 'shrink' })
+      if (runs.length) sl.addText(runs, { ...F, ...N(0, true), x: x0 + 0.1, y: top, w: cw - 0.2, h: bh, fontSize: size(pts.length + (s.text ? 2 : 0)), color: INK, valign: 'top', fit: 'shrink' })
     }
     if (s.notes) sl.addNotes(plainText(s.notes))
   }
@@ -141,11 +143,85 @@ export async function slidesPptx(d: AiDoc, info: DocInfo, th: DocTheme): Promise
   if (info.thanks) {
     const e = p.addSlide()
     e.background = { color: A }
-    e.addText('ধন্যবাদ', { ...F, x: 0, y: 2.6, w: W, h: 1.4, fontSize: 54, bold: true, color: ON, align: 'center' })
+    e.addText(lang === 'en' ? 'Thank you' : 'ধন্যবাদ', { ...F, x: 0, y: 2.6, w: W, h: 1.4, fontSize: 54, bold: true, color: ON, align: 'center' })
     const q = [info.teacher, info.institution].filter(Boolean).join(' · ')
     if (q) e.addText(q, { ...F, x: 0, y: 4.1, w: W, h: 0.6, fontSize: 18, color: ON, align: 'center', transparency: 15 })
   }
-  return (await p.write({ outputType: 'blob' })) as Blob
+  const out = (await p.write({ outputType: 'arraybuffer' })) as ArrayBuffer
+  if (!withAnim || !d.sections.some((x) => x.anim && x.anim !== 'none')) return new Blob([out], { type: PPTX_MIME })
+  return addAnimations(out, d.sections)
+}
+
+const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+
+// ---------- animations ----------
+// pptxgenjs writes no animations, so they are added to each slide's XML afterwards: every body object
+// was named qa_<group>[_p]; a group comes in on one click, and with "stagger" each group (or each
+// paragraph of a _p text box) gets its own click. Effects are PowerPoint's built-in entrance presets.
+
+/** frame: a table (graphicFrame), which PowerPoint animates without a build group */
+type Target = { spid: string; para?: number; frame?: boolean }
+/** one entrance effect on one target, in PowerPoint's timing XML */
+function effectXml(anim: Exclude<SlideAnim, 'none'>, t: Target, first: boolean, next: () => number): string {
+  const id = next() // the effect's own node first, so ids grow in document order
+  const tgt = `<p:tgtEl><p:spTgt spid="${t.spid}">${t.para === undefined ? '' : `<p:txEl><p:pRg st="${t.para}" end="${t.para}"/></p:txEl>`}</p:spTgt></p:tgtEl>`
+  const show = () => `<p:set><p:cBhvr><p:cTn id="${next()}" dur="1" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn>${tgt}<p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="visible"/></p:to></p:set>`
+  const prop = (name: string, from: string, to: string) => `<p:anim calcmode="lin" valueType="num"><p:cBhvr additive="base"><p:cTn id="${next()}" dur="500" fill="hold"/>${tgt}<p:attrNameLst><p:attrName>${name}</p:attrName></p:attrNameLst></p:cBhvr><p:tavLst><p:tav tm="0"><p:val><p:strVal val="${from}"/></p:val></p:tav><p:tav tm="100000"><p:val><p:strVal val="${to}"/></p:val></p:tav></p:tavLst></p:anim>`
+  const filter = (f: string) => `<p:animEffect transition="in" filter="${f}"><p:cBhvr><p:cTn id="${next()}" dur="500"/>${tgt}</p:cBhvr></p:animEffect>`
+  const [preset, sub, body] = anim === 'fade' ? [10, 0, () => filter('fade')]
+    : anim === 'fly' ? [2, 4, () => prop('ppt_x', '#ppt_x', '#ppt_x') + prop('ppt_y', '1+#ppt_h/2', '#ppt_y')]
+    : anim === 'zoom' ? [53, 16, () => prop('ppt_w', '0', '#ppt_w') + prop('ppt_h', '0', '#ppt_h') + filter('fade')]
+    : [22, 8, () => filter('wipe(left)')]
+  return `<p:par><p:cTn id="${id}" presetID="${preset}" presetClass="entr" presetSubtype="${sub}" fill="hold"${t.frame ? '' : ' grpId="0"'} nodeType="${first ? 'clickEffect' : 'withEffect'}"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>${show()}${body()}</p:childTnLst></p:cTn></p:par>`
+}
+
+/** The <p:timing> for one slide, or '' when it has nothing to animate. */
+export function slideTiming(xml: string, anim: SlideAnim, stagger: boolean): string {
+  if (anim === 'none') return ''
+  type Obj = { spid: string; group: number; byPara: boolean; paras: number; frame: boolean; text: boolean }
+  const objs: Obj[] = []
+  const re = /<p:(sp|graphicFrame)>[\s\S]*?<\/p:\1>/g
+  for (const m of xml.matchAll(re)) {
+    const id = /<p:cNvPr id="(\d+)" name="qa_(\d+)(_p)?"/.exec(m[0])
+    if (!id) continue
+    objs.push({ spid: id[1], group: Number(id[2]), byPara: !!id[3], paras: (m[0].match(/<a:p>|<a:p /g) ?? []).length, frame: m[1] === 'graphicFrame', text: /<a:t>[^<]/.test(m[0]) })
+  }
+  if (!objs.length) return ''
+  const steps: { t: Target; para: boolean }[][] = []
+  if (!stagger) steps.push(objs.map((o) => ({ t: { spid: o.spid, frame: o.frame }, para: false })))
+  else for (const g of [...new Set(objs.map((o) => o.group))].sort((a, b) => a - b)) {
+    const inG = objs.filter((o) => o.group === g)
+    const whole = inG.filter((o) => !o.byPara || o.paras < 2)
+    if (whole.length) steps.push(whole.map((o) => ({ t: { spid: o.spid, frame: o.frame }, para: false })))
+    for (const o of inG.filter((o) => o.byPara && o.paras >= 2)) for (let k = 0; k < o.paras; k++) steps.push([{ t: { spid: o.spid, para: k }, para: true }])
+  }
+  let n = 2
+  const next = () => ++n
+  const clicks = steps.map((st) => {
+    const outer = next(), inner = next()
+    return `<p:par><p:cTn id="${outer}" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="${inner}" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>${st.map((e, k) => effectXml(anim, e.t, k === 0, next)).join('')}</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>`
+  }).join('')
+  const paraBuilt = new Set(steps.flat().filter((e) => e.para).map((e) => e.t.spid))
+  const bld = objs.filter((o) => !o.frame).map((o) => `<p:bldP spid="${o.spid}" grpId="0"${paraBuilt.has(o.spid) ? ' build="p"' : ''}${o.text ? '' : ' animBg="1"'}/>`).join('')
+  return `<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>${clicks}</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst>${bld ? `<p:bldLst>${bld}</p:bldLst>` : ''}</p:timing>`
+}
+
+async function addAnimations(buf: ArrayBuffer, sections: DocSection[]): Promise<Blob> {
+  const { default: JSZip } = await import('jszip')
+  const zip = await JSZip.loadAsync(buf)
+  const total = Object.keys(zip.files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)).length
+  for (let k = 2; k <= total; k++) {
+    const s = sections[k - 2] // slide 1 is the title; a "thank you" slide may follow the sections
+    const name = `ppt/slides/slide${k}.xml`
+    let xml = await zip.file(name)!.async('string')
+    const timing = s ? slideTiming(xml, s.anim ?? 'none', !!s.stagger) : ''
+    const extra = '<p:transition spd="med"><p:fade/></p:transition>' + timing
+    xml = xml.includes('<p:extLst>') && xml.lastIndexOf('<p:extLst>') > xml.indexOf('</p:cSld>')
+      ? xml.slice(0, xml.lastIndexOf('<p:extLst>')) + extra + xml.slice(xml.lastIndexOf('<p:extLst>'))
+      : xml.replace('</p:sld>', extra + '</p:sld>')
+    zip.file(name, xml)
+  }
+  return zip.generateAsync({ type: 'blob', mimeType: PPTX_MIME, compression: 'DEFLATE' })
 }
 
 // ---------- Word ----------

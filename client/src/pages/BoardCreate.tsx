@@ -13,6 +13,12 @@ import { usePaper, newPaperId, DEFAULT_SETTINGS } from '../store/paper.ts'
 import { keepOpenPaper } from './Paper.tsx'
 import { go } from '../App.tsx'
 import { typeLabel } from '../lib/labels.ts'
+import { Q_STYLES, STYLE_BY_ID, type QStyleGroup } from '../../../shared/qstyles.ts'
+import type { Lang } from '../store/ui.ts'
+
+const STYLE_GROUPS: [QStyleGroup, string][] = [['common', 'সব বিষয়ে'], ['bangla', 'বাংলা'], ['english1', 'English 1st Paper'], ['english2', 'English 2nd Paper'], ['science', 'গণিত ও বিজ্ঞান']]
+/** a pattern row's name: its item (Cloze test, …) or its type */
+const rowLabel = (r: PatternRow, lang: Lang) => { const st = r.style ? STYLE_BY_ID.get(r.style) : undefined; return st ? (lang === 'bn' ? st.bn : st.en) : typeLabel(r.type, lang) }
 import { runAi, aiToQuestions, pool, PARALLEL, useProviders } from '../lib/ai.ts'
 import { errorText } from '../lib/api.ts'
 import { AiProgressCard, useAiProgress } from '../components/AiProgress.tsx'
@@ -54,7 +60,9 @@ export function BoardCreate() {
 
   const pick = (id: string) => {
     const p = PATTERNS.find((x) => x.id === id)
-    s.set(p ? { patternId: id, rows: p.rows.map((r) => ({ ...r })), time: p.time } : { patternId: '' })
+    // a pattern made for one subject (English papers) also picks that subject, when it is in the list
+    const subject = p?.subject && tax.some((x) => x.kind === 'subject' && x.name === p.subject) ? { subject: p.subject } : {}
+    s.set(p ? { patternId: id, rows: p.rows.map((r) => ({ ...r })), time: p.time, ...subject } : { patternId: '' })
   }
   const setRow = (i: number, p: Partial<PatternRow>) => s.set({ patternId: '', rows: s.rows.map((r, k) => {
     if (k !== i) return r
@@ -74,9 +82,9 @@ export function BoardCreate() {
     abort.current = new AbortController()
     const signal = abort.current.signal
     const job = uid() // the whole paper counts as one AI use
-    const parts = rows.flatMap((r) => chunks(r.given, CHUNK[r.type]).map((counts, k, all) => ({ id: `${r.type}${k}`, row: r, counts, k, n: all.length })))
+    const parts = rows.flatMap((r, ri) => chunks(r.given, CHUNK[r.type]).map((counts, k, all) => ({ id: `${r.style ?? r.type}${ri}-${k}`, row: r, counts, k, n: all.length })))
     pc.start([
-      ...parts.map((p) => ({ id: p.id, label: `${typeLabel(p.row.type, lang)}${p.n > 1 ? ` (${uiNum(p.k + 1)}/${uiNum(p.n)})` : ''}: ${uiNum(p.counts.easy + p.counts.medium + p.counts.hard)}${t('টি', '')}` })),
+      ...parts.map((p) => ({ id: p.id, label: `${rowLabel(p.row, lang)}${p.n > 1 ? ` (${uiNum(p.k + 1)}/${uiNum(p.n)})` : ''}: ${uiNum(p.counts.easy + p.counts.medium + p.counts.hard)}${t('টি', '')}` })),
       { id: 'arrange', label: t('প্রশ্ন সাজানো', 'Arranging the questions') },
     ])
     let ok = false
@@ -84,10 +92,11 @@ export function BoardCreate() {
       const results = await pool(parts, PARALLEL, async (p) => {
         pc.step(p.id, 'active')
         const request = { className: s.className, subject: s.subject, chapter: s.chapter, type: p.row.type, counts: p.counts,
+          ...(p.row.style ? { parts: [{ style: p.row.style, counts: p.counts }] } : {}),
           notes: [s.notes, p.row.type === 'cq' && p.n > 1 ? `এটি ${p.n} ভাগের ${p.k + 1} নম্বর ভাগ: অন্য ভাগের সাথে উদ্দীপক যেন না মেলে, ভিন্ন প্রসঙ্গ নেবে।` : ''].filter(Boolean).join('\n') }
         const { result, provider } = await runAi({ task: 'generate', request, providerId: null, job }, signal, pc.onAiFor(p.id))
         return aiToQuestions(result, { className: s.className, subject: s.subject, chapter: s.chapter }, { markAi: true, source: `AI: ${provider.name}` })
-          .map((q) => ({ ...q, marks: p.row.marks }))
+          .map((q) => ({ ...q, marks: p.row.marks, ...(p.row.style ? { style: p.row.style } : {}) }))
       })
       if (signal.aborted) throw new DOMException('stopped', 'AbortError')
       for (const [i, r] of results.entries()) if (r.status === 'rejected') pc.step(parts[i].id, 'fail', errorText(r.reason, lang))
@@ -95,8 +104,8 @@ export function BoardCreate() {
       if (failed.length === results.length) throw failed[0].reason
       const qs = results.flatMap((r) => (r.status === 'fulfilled' ? r.value : []))
       // board order: by type, as in the pattern
-      const order = (ty: QType) => rows.findIndex((r) => r.type === ty)
-      qs.sort((a, b) => order(a.type) - order(b.type))
+      const order = (q: Question) => { const k = rows.findIndex((r) => (r.style ?? r.type) === (q.style ?? q.type)); return k >= 0 ? k : rows.findIndex((r) => r.type === q.type) }
+      qs.sort((a, b) => order(a) - order(b))
       pc.step('arrange', 'done', t(`${uiNum(qs.length)}টি প্রশ্ন তৈরি`, `${qs.length} questions ready`))
       s.set({ results: qs })
       ok = !failed.length
@@ -125,15 +134,16 @@ export function BoardCreate() {
       // these were saved to the bank when they were made; this save is not the teacher's review, so nothing is learned
       await saveToBank(valid, { auto: true })
       const cur = usePaper.getState()
-      const have = new Set(valid.map((q) => q.type))
+      const have = new Set(valid.flatMap((q) => [q.type, q.style ?? '']))
       const answerAny: Record<string, number> = {}
-      for (const r of s.rows) if (have.has(r.type) && r.answer > 0 && r.answer < r.given) answerAny[r.type] = r.answer
+      for (const r of s.rows) { const key = r.style ?? r.type; if (have.has(key) && r.answer > 0 && r.answer < r.given) answerAny[key] = r.answer }
       const num = (n: number | string) => (lang === 'bn' ? bnNum(n) : String(n))
       cur.set({
         id: newPaperId(), title: '', questions: valid, texts: {}, styles: {},
         header: { ...cur.header, className: s.className, subject: s.subject, time: s.time, fullMarks: num(marks), setCode: '' },
         settings: { ...DEFAULT_SETTINGS, ...cur.settings, groupByType: true, answerAny },
       })
+      s.set({ results: [] }) // they are in the bank and the paper now
       toast(t('প্রশ্নপত্র তৈরি — আগের প্রশ্নপত্রটি "সংরক্ষিত" তালিকায় আছে', 'Paper ready — the previous one is in the saved list'))
       go('paper')
     } catch (e) { toast(errorText(e, lang), 'error') } finally { setPlacing(false) }
@@ -156,8 +166,15 @@ export function BoardCreate() {
             </div>
             {s.rows.map((r, i) => (
               <div key={i} className="grid grid-cols-[minmax(0,1fr)_3.6rem_3.6rem_3.6rem_2rem] items-center gap-1.5">
-                <Select aria-label={t('ধরন', 'Type')} value={r.type} onChange={(e) => setRow(i, { type: e.target.value as QType })}>
-                  {Q_TYPES.map((ty) => <option key={ty} value={ty}>{typeLabel(ty, lang)}</option>)}
+                <Select aria-label={t('ধরন', 'Type')} value={r.style ?? r.type} onChange={(e) => {
+                  const v = e.target.value
+                  // the six plain types stay plain; any other kind keeps its name and default marks
+                  if ((Q_TYPES as string[]).includes(v)) return setRow(i, { type: v as QType, style: undefined })
+                  const st = STYLE_BY_ID.get(v)
+                  if (st) setRow(i, { type: st.base, style: st.id, marks: st.marks })
+                }}>
+                  <optgroup label={t('সাধারণ ধরন', 'Basic types')}>{Q_TYPES.map((ty) => <option key={ty} value={ty}>{typeLabel(ty, lang)}</option>)}</optgroup>
+                  {STYLE_GROUPS.map(([g, name]) => <optgroup key={g} label={name}>{Q_STYLES.filter((x) => x.group === g && !(Q_TYPES as string[]).includes(x.id)).map((x) => <option key={x.id} value={x.id}>{lang === 'bn' ? x.bn : x.en}</option>)}</optgroup>)}
                 </Select>
                 <Input aria-label={t('কয়টি প্রশ্ন থাকবে', 'Questions given')} type="number" min={0} max={40} value={r.given} onChange={(e) => setRow(i, { given: Number(e.target.value), answer: r.answer === r.given ? Number(e.target.value) : r.answer })} />
                 <Input aria-label={t('কয়টির উত্তর দিতে হবে', 'Questions to answer')} type="number" min={0} max={r.given} value={r.answer} onChange={(e) => setRow(i, { answer: Number(e.target.value) })} />

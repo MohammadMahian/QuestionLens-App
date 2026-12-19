@@ -336,6 +336,8 @@ function SingleCreate() {
         old.set({ id: newPaperId(), title: '', questions: [], texts: {}, styles: {} })
       }
       addToPaper(valid)
+      // they are in the bank and the paper now: an empty list keeps this page short when the teacher comes back
+      s.set({ results: [] })
       toast(t(`${uiNum(valid.length)}টি প্রশ্ন ব্যাংকে সংরক্ষিত ও প্রশ্নপত্রে যোগ হয়েছে`, `${valid.length} questions saved to the bank and added to the paper`))
       go('paper')
     } catch (e) { toast(errorText(e, lang), 'error') } finally { setToPaperBusy(false) }

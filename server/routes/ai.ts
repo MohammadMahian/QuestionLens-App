@@ -134,7 +134,7 @@ ai.post('/run', requireUser, async (req, res) => {
       const r = req.body.doc as DocRequest
       if (!String(r?.topic ?? '').trim()) throw new AiError('bad_request', 'টপিক লিখুন')
       ctx = { subject: r.subject, className: r.className, noteStyle: r.noteStyle === 'student' ? 'student' : 'class' }
-      text = docText({ ...r, kind: task, noteStyle: r.noteStyle === 'student' ? 'student' : 'class', topic: String(r.topic).slice(0, 300), notes: String(r.notes ?? '').slice(0, 1000), count: Math.min(25, Math.max(1, Number(r.count) || 10)) })
+      text = docText({ ...r, kind: task, noteStyle: r.noteStyle === 'student' ? 'student' : 'class', topic: String(r.topic).slice(0, 300), institution: String(r.institution ?? '').slice(0, 200), notes: String(r.notes ?? '').slice(0, task === 'slides' ? 4000 : 1000), count: Math.min(25, Math.max(1, Number(r.count) || 10)) })
     } else {
       const q = req.body.question as Question
       ctx = { subject: q.meta?.subject, className: q.meta?.className, type: q.type }

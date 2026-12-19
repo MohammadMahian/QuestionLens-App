@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Library, Search, Trash2, FileText, Download, Upload, Share2, Lock, Pencil, CheckSquare, Square as SquareIcon, SlidersHorizontal, X } from 'lucide-react'
+import { Library, Search, Trash2, FileText, Download, Upload, Share2, Pencil, CheckSquare, Square as SquareIcon, SlidersHorizontal, X } from 'lucide-react'
 import { Q_TYPES, type Difficulty, type Question, type QType } from '../../../shared/types.ts'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { useAuth, isMixedSubject } from '../store/auth.ts'
@@ -59,10 +59,10 @@ export function BankPage() {
       toast(t(`${uiNum(mineSelected.length)}টি প্রশ্ন মুছে ফেলা হয়েছে`, `${mineSelected.length} questions deleted`)); setSel(new Set()); load()
     } catch (e) { toast(errorText(e, lang), 'error') }
   }
-  const share = async (shared: boolean) => {
+  const share = async () => {
     try {
-      await api('/questions/share', { body: { ids: mineSelected.map((x) => x.id), shared } })
-      toast(shared ? t('শেয়ার করা হয়েছে', 'Shared') : t('ব্যক্তিগত করা হয়েছে', 'Made private')); load()
+      await api('/questions/share', { body: { ids: mineSelected.map((x) => x.id), shared: true } })
+      toast(t('শেয়ার করা হয়েছে', 'Shared')); load()
     } catch (e) { toast(errorText(e, lang), 'error') }
   }
   const toPaper = () => {
@@ -100,8 +100,7 @@ export function BankPage() {
     <Button size="sm" variant="primary" icon={<FileText className="size-4" />} disabled={!selected.length} onClick={toPaper}>{t('প্রশ্নপত্রে যোগ', 'Add to paper')}</Button>
     {/* sharing and deleting work on the teacher's own questions only; others' are just used */}
     {mineSelected.length > 0 && <>
-      <Button size="sm" icon={<Share2 className="size-4" />} onClick={() => share(true)}>{t('শেয়ার', 'Share')}</Button>
-      <Button size="sm" icon={<Lock className="size-4" />} onClick={() => share(false)}>{t('ব্যক্তিগত', 'Private')}</Button>
+      <Button size="sm" icon={<Share2 className="size-4" />} onClick={share}>{t('শেয়ার', 'Share')}</Button>
       <Button size="sm" variant="ghost" className="hover:!text-red-600" icon={<Trash2 className="size-4" />} onClick={() => setConfirmDel(true)}>
         {mineSelected.length < selected.length ? t(`নিজের ${uiNum(mineSelected.length)}টি মুছুন`, `Delete my ${mineSelected.length}`) : t('মুছুন', 'Delete')}</Button>
     </>}
@@ -220,7 +219,7 @@ export function BankPage() {
         </Modal>
       )}
       <Confirm open={confirmDel} onClose={() => setConfirmDel(false)} onConfirm={del} danger title={t('প্রশ্ন মুছবেন?', 'Delete questions?')}
-        text={t(`${uiNum(mineSelected.length)}টি প্রশ্ন স্থায়ীভাবে মুছে যাবে। এটা ফেরানো যাবে না।`, `${mineSelected.length} questions will be deleted permanently. This cannot be undone.`)}
+        text={t(`${uiNum(mineSelected.length)}টি প্রশ্ন আপনার তালিকা থেকে মুছে যাবে। শেয়ার করা প্রশ্ন অন্য শিক্ষকদের জন্য ব্যাংকে থেকে যাবে।`, `${mineSelected.length} questions will be removed from your list. Shared questions stay in the bank for other teachers.`)}
         confirmLabel={t('মুছুন', 'Delete')} cancelLabel={t('বাতিল', 'Cancel')} />
     </div>
   )

@@ -9,7 +9,7 @@ import { api, errorText, ApiError } from '../lib/api.ts'
 import { Badge, Button, Card, Confirm, Empty, Field, IconButton, Input, Modal, Segmented, Select, Switch, Textarea, toast, cx } from '../components/ui.tsx'
 import { MathText } from '../components/MathText.tsx'
 import { Figure } from '../components/Figure.tsx'
-import { buildSections, questionLabel, sectionLabel, paperTotal, isMixed, shortOptions, answerText, lettered, LETTERS_BN, type Section } from '../lib/paperModel.ts'
+import { buildSections, questionLabel, sectionLabel, paperTotal, isMixed, shortOptions, answerText, lettered, letters, paperSettings, plabel, isEnglishPaper, type Section } from '../lib/paperModel.ts'
 import { typeLabel, qLabel } from '../lib/labels.ts'
 import { newQuestion } from '../components/QuestionEditor.tsx'
 import { numerals, download, fmtDate } from '../lib/util.ts'
@@ -377,7 +377,7 @@ const scaleOf = (el: HTMLElement) => el.getBoundingClientRect().width / el.offse
 // ---------- the A4 document ----------
 function PaperDoc({ p, updateQ, setText }: { p: PaperState; updateQ: (id: string, patch: Partial<Question>) => void; setText: (id: string, v: string) => void }) {
   const t = useT()
-  const s = p.settings, h = p.header
+  const h = p.header, s = paperSettings(p.settings, h)
   const sections = useMemo(() => buildSections(p.questions, s), [p.questions, s])
   const total = paperTotal(sections)
   const mode = usePaperView((v) => v.mode)
@@ -388,7 +388,7 @@ function PaperDoc({ p, updateQ, setText }: { p: PaperState; updateQ: (id: string
     <Ed id={`h:${field}`} value={h[field]} placeholder={ph} className={cls} inline={inline} onCommit={(v) => usePaper.getState().setHeader({ [field]: v })} />
   const L = (id: string, def: string, cls?: string) => <Ed id={id} value={tx(id, def)} inline className={cls} onCommit={(v) => setText(id, v)} />
   const showLogo = s.layout === 'school' || !!h.logo
-  const subtitle = sections.length === 1 && sections[0].type === 'mcq' ? '(বহুনির্বাচনি অভীক্ষা)' : sections.length === 1 && sections[0].type === 'cq' ? '(সৃজনশীল প্রশ্ন)' : ''
+  const subtitle = s.en ? '' : sections.length === 1 && sections[0].type === 'mcq' ? '(বহুনির্বাচনি অভীক্ষা)' : sections.length === 1 && sections[0].type === 'cq' ? '(সৃজনশীল প্রশ্ন)' : ''
 
   // One delete button floats over the question under the mouse. It lives outside the questions:
   // an absolute button inside the two-column MCQ block stops Chrome from forming the columns.
@@ -415,8 +415,8 @@ function PaperDoc({ p, updateQ, setText }: { p: PaperState; updateQ: (id: string
       <div className="text-center">
         {h.institution && <div className="text-[1.1em] font-bold"><Txt>{h.institution}</Txt></div>}
         {h.examName && <div className="font-semibold"><Txt>{h.examName}</Txt></div>}
-        <div>{[h.className && `শ্রেণি: ${h.className}`, h.subject && `বিষয়: ${h.subject}`, h.setCode && `সেট: ${h.setCode}`].filter(Boolean).map((x, i) => <span key={i} className="mx-2"><Txt>{x as string}</Txt></span>)}</div>
-        <div className="my-1.5 text-[1.15em] font-bold">{L('l:answers', 'উত্তরমালা')}</div>
+        <div>{[h.className && `${plabel(s, 'class')}${h.className}`, h.subject && `${plabel(s, 'subject')}${h.subject}`, h.setCode && `${plabel(s, 'set')}${h.setCode}`].filter(Boolean).map((x, i) => <span key={i} className="mx-2"><Txt>{x as string}</Txt></span>)}</div>
+        <div className="my-1.5 text-[1.15em] font-bold">{L('l:answers', plabel(s, 'answers'))}</div>
       </div>
       <hr className="mb-2 border-0 border-t-[1.5px] border-black" />
       {answerKey}
@@ -439,8 +439,8 @@ function PaperDoc({ p, updateQ, setText }: { p: PaperState; updateQ: (id: string
         {/* set / code row */}
         {(h.setCode || h.subjectCode) && (
           <div className="flex items-baseline justify-between">
-            {h.setCode ? <span className="border-[1.5px] border-black px-2.5 font-bold"><Txt>সেট: </Txt>{H('setCode', '', '', true)}</span> : <span />}
-            {h.subjectCode && <span><Txt>বিষয় কোড: </Txt><span className="inline-flex align-middle">{[...h.subjectCode].map((ch, i) => <span key={i} className="w-[1.5em] border border-black text-center leading-tight"><Txt>{ch}</Txt></span>)}</span></span>}
+            {h.setCode ? <span className="border-[1.5px] border-black px-2.5 font-bold"><Txt>{plabel(s, 'set')}</Txt>{H('setCode', '', '', true)}</span> : <span />}
+            {h.subjectCode && <span><Txt>{plabel(s, 'subjectCode')}</Txt><span className="inline-flex align-middle">{[...h.subjectCode].map((ch, i) => <span key={i} className="w-[1.5em] border border-black text-center leading-tight"><Txt>{ch}</Txt></span>)}</span></span>}
           </div>
         )}
         <div className={cx('grid items-center gap-2', showLogo ? 'grid-cols-[24mm_1fr_24mm]' : 'grid-cols-1')}>
@@ -451,7 +451,7 @@ function PaperDoc({ p, updateQ, setText }: { p: PaperState; updateQ: (id: string
             {H('examName', 'পরীক্ষার নাম', s.layout === 'board' ? 'text-[1.1em] font-bold' : 'font-semibold')}
             <div>
               {s.layout === 'school' ? (
-                <>{L('l:class', 'শ্রেণি: ')}{H('className', 'শ্রেণি', '', true)}<span className="inline-block w-6" />{L('l:subject', 'বিষয়: ')}{H('subject', 'বিষয়', '', true)}</>
+                <>{L('l:class', plabel(s, 'class'))}{H('className', 'শ্রেণি', '', true)}<span className="inline-block w-6" />{L('l:subject', plabel(s, 'subject'))}{H('subject', 'বিষয়', '', true)}</>
               ) : (
                 <>{H('subject', 'বিষয়', 'font-bold', true)}{subtitle && <> {L('l:subtitle', subtitle)}</>}</>
               )}
@@ -460,8 +460,8 @@ function PaperDoc({ p, updateQ, setText }: { p: PaperState; updateQ: (id: string
           {showLogo && <div />}
         </div>
         <div className="mt-1 flex items-baseline justify-between">
-          <span>{L('l:time', 'সময়—')}{H('time', '…', '', true)}</span>
-          <span>{L('l:full', 'পূর্ণমান—')}<Ed id="h:fullMarks" inline value={h.fullMarks || (total ? n(total) : '')} onCommit={(v) => usePaper.getState().setHeader({ fullMarks: v })} /></span>
+          <span>{L('l:time', plabel(s, 'time'))}{H('time', '…', '', true)}</span>
+          <span>{L('l:full', plabel(s, 'full'))}<Ed id="h:fullMarks" inline value={h.fullMarks || (total ? n(total) : '')} onCommit={(v) => usePaper.getState().setHeader({ fullMarks: v })} /></span>
         </div>
         {h.instructions && <Ed id="h:instructions" value={h.instructions} className="mb-2 mt-1 text-justify text-[0.8em]" onCommit={(v) => usePaper.getState().setHeader({ instructions: v })} />}
         <hr className="my-1.5 border-0 border-t-[1.5px] border-black" />
@@ -480,7 +480,7 @@ function PaperDoc({ p, updateQ, setText }: { p: PaperState; updateQ: (id: string
 
       {s.includeAnswerKey && p.questions.length > 0 && (
         <div className="paper mx-auto mt-5 shadow-md" onClick={(e) => e.stopPropagation()}>
-          <div className="mb-2 text-center text-[1.15em] font-bold">{L('l:answers', 'উত্তরমালা')}</div>
+          <div className="mb-2 text-center text-[1.15em] font-bold">{L('l:answers', plabel(s, 'answers'))}</div>
           {answerKey}
         </div>
       )}
@@ -607,7 +607,7 @@ function OmrSheet({ p }: { p: PaperState }) {
 }
 
 function AnswerKeyBody({ p, sections }: { p: PaperState; sections: Section[] }) {
-  const s = p.settings, h = p.header
+  const h = p.header, s = paperSettings(p.settings, h)
   return (
     <>
           {sections.map((sec) => (
@@ -617,7 +617,7 @@ function AnswerKeyBody({ p, sections }: { p: PaperState; sections: Section[] }) 
                 {sec.questions.map((q, i) => (
                   <div key={q.id} className="flex gap-1.5">
                     <Txt>{questionLabel(s, sec, i, q)}</Txt>
-                    <span className="flex-1"><Txt mixed={isMixed(q, s, h)}>{q.type === 'mcq' ? answerText(q).split('.')[0] : answerText(q)}</Txt></span>
+                    <span className="flex-1"><Txt mixed={isMixed(q, s, h)}>{q.type === 'mcq' ? answerText(q, s).split('.')[0] : answerText(q, s)}</Txt></span>
                   </div>
                 ))}
               </div>
@@ -855,7 +855,7 @@ function removeFromPaper(id: string) {
 }
 
 function SectionBody({ sec, p, updateQ }: { sec: Section; p: PaperState; updateQ: (id: string, patch: Partial<Question>) => void }) {
-  const s = p.settings
+  const s = paperSettings(p.settings, p.header)
   const setItem = (q: Question, itemId: string, text: string) => updateQ(q.id, { items: q.items.map((i) => (i.id === itemId ? { ...i, text } : i)) })
   const n = (x: number) => numerals(x, s.numerals)
   const isMcqCols = sec.type === 'mcq' && s.mcqColumns === 2
@@ -877,13 +877,13 @@ function SectionBody({ sec, p, updateQ }: { sec: Section; p: PaperState; updateQ
               {q.type === 'mcq' && (
                 <div className={cx('grid gap-x-2', shortOptions(q) && !isMcqCols ? 'grid-cols-4' : 'grid-cols-2')}>
                   {q.items.map((it, k) => (
-                    <div key={it.id} className="flex gap-1"><Txt>{`${LETTERS_BN[k]}.`}</Txt><Ed id={`q:${q.id}:${it.id}`} inline value={it.text} mixed={mixed} onCommit={(v) => setItem(q, it.id, v)} /></div>
+                    <div key={it.id} className="flex gap-1"><Txt>{`${letters(s)[k]}.`}</Txt><Ed id={`q:${q.id}:${it.id}`} inline value={it.text} mixed={mixed} onCommit={(v) => setItem(q, it.id, v)} /></div>
                   ))}
                 </div>
               )}
               {q.type === 'cq' && q.items.map((it, k) => (
                 <div key={it.id} className="flex gap-1.5">
-                  <Txt>{`${LETTERS_BN[k]}.`}</Txt>
+                  <Txt>{`${letters(s)[k]}.`}</Txt>
                   <Ed id={`q:${q.id}:${it.id}`} className="flex-1 text-justify" value={it.text} mixed={mixed} onCommit={(v) => setItem(q, it.id, v)} />
                   {s.showMarks && it.marks != null && <span className="min-w-[1.4em] text-right"><Txt>{n(it.marks)}</Txt></span>}
                 </div>
@@ -925,6 +925,7 @@ function HeaderForm() {
   }
   const boardNote = () => {
     const types = new Set(qs.map((q) => q.type))
+    if (isEnglishPaper(h)) return setHeader({ instructions: '[N.B. The figures in the right margin indicate full marks. Answer all the questions.]' })
     setHeader({ instructions: types.size === 1 && types.has('mcq') ? BOARD_NOTES.mcq : types.size === 1 && types.has('cq') ? BOARD_NOTES.cq : BOARD_NOTES.other })
   }
   return (
@@ -1164,22 +1165,22 @@ function SavedPanel() {
 
 // ---------- plain text export ----------
 export function paperToText(p: PaperState, answersOnly = false): string {
-  const s = p.settings, h = p.header
+  const h = p.header, s = paperSettings(p.settings, h)
   const sections = buildSections(p.questions, s)
   const total = paperTotal(sections)
   const out: string[] = []
   const line = (...x: string[]) => out.push(x.filter(Boolean).join(''))
   if (answersOnly) {
-    line([h.institution, h.examName, h.subject, h.setCode && `সেট: ${h.setCode}`].filter(Boolean).join(' — '))
-    line(p.texts['l:answers'] ?? 'উত্তরমালা')
-    sections.forEach((sec) => sec.questions.forEach((q, i) => line(questionLabel(s, sec, i, q), ' ', answerText(q))))
+    line([h.institution, h.examName, h.subject, h.setCode && `${plabel(s, 'set')}${h.setCode}`].filter(Boolean).join(' — '))
+    line(p.texts['l:answers'] ?? plabel(s, 'answers'))
+    sections.forEach((sec) => sec.questions.forEach((q, i) => line(questionLabel(s, sec, i, q), ' ', answerText(q, s))))
     return plainText(out.join('\n'))
   }
   if (h.institution) line(h.institution)
   if (h.address) line(h.address)
   if (h.examName) line(h.examName)
-  if (h.className || h.subject) line(h.className && `${p.texts['l:class'] ?? 'শ্রেণি: '}${h.className}   `, h.subject && `${p.texts['l:subject'] ?? 'বিষয়: '}${h.subject}`)
-  line(h.time && `${p.texts['l:time'] ?? 'সময়—'}${h.time}    `, `${p.texts['l:full'] ?? 'পূর্ণমান—'}${h.fullMarks || numerals(total, s.numerals)}`)
+  if (h.className || h.subject) line(h.className && `${p.texts['l:class'] ?? plabel(s, 'class')}${h.className}   `, h.subject && `${p.texts['l:subject'] ?? plabel(s, 'subject')}${h.subject}`)
+  line(h.time && `${p.texts['l:time'] ?? plabel(s, 'time')}${h.time}    `, `${p.texts['l:full'] ?? plabel(s, 'full')}${h.fullMarks || numerals(total, s.numerals)}`)
   if (h.instructions) line(h.instructions)
   out.push('')
   sections.forEach((sec, si) => {
@@ -1188,14 +1189,14 @@ export function paperToText(p: PaperState, answersOnly = false): string {
       const mixed = isMixed(q, s, h)
       const fmt = (x: string) => boardText(x, mixed)
       line(questionLabel(s, sec, i, q), ' ', fmt(q.stem))
-      if (q.type === 'mcq') line('   ', q.items.map((it, k) => `${LETTERS_BN[k]}. ${fmt(it.text)}`).join('   '))
-      if (q.type === 'cq') q.items.forEach((it, k) => line('   ', `${LETTERS_BN[k]}. ${fmt(it.text)}`, s.showMarks && it.marks != null ? `  ${numerals(it.marks, s.numerals)}` : ''))
+      if (q.type === 'mcq') line('   ', q.items.map((it, k) => `${letters(s)[k]}. ${fmt(it.text)}`).join('   '))
+      if (q.type === 'cq') q.items.forEach((it, k) => line('   ', `${letters(s)[k]}. ${fmt(it.text)}`, s.showMarks && it.marks != null ? `  ${numerals(it.marks, s.numerals)}` : ''))
     })
     out.push('')
   })
   if (s.includeAnswerKey) {
-    line(p.texts['l:answers'] ?? 'উত্তরমালা')
-    sections.forEach((sec) => sec.questions.forEach((q, i) => line(questionLabel(s, sec, i, q), ' ', answerText(q))))
+    line(p.texts['l:answers'] ?? plabel(s, 'answers'))
+    sections.forEach((sec) => sec.questions.forEach((q, i) => line(questionLabel(s, sec, i, q), ' ', answerText(q, s))))
   }
   return plainText(out.join('\n'))
 }

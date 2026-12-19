@@ -28,6 +28,8 @@ export interface PaperHeader {
 export interface PaperSettings {
   layout: Layout
   numerals: 'bn' | 'en'
+  /** set while drawing an English paper (never stored): English labels, numbers and letters */
+  en?: boolean
   showMarks: boolean
   mcqColumns: 1 | 2
   includeAnswerKey: boolean

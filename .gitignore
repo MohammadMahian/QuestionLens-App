@@ -16,3 +16,4 @@ research/
 
 # audit reports (may list security issues): keep local
 reports/
+.browser-profiles/

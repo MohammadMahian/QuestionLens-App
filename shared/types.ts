@@ -115,6 +115,9 @@ export interface AiResult { questions: AiQuestion[]; other_text: string }
 /** How one slide (or one part of an assignment) is laid out; the AI picks one that suits the content. */
 export type DocLayout = 'bullets' | 'two_column' | 'compare' | 'steps' | 'table' | 'highlight'
 export const DOC_LAYOUTS: DocLayout[] = ['bullets', 'two_column', 'compare', 'steps', 'table', 'highlight']
+/** How a slide's content comes in when shown in PowerPoint. */
+export type SlideAnim = 'none' | 'fade' | 'fly' | 'zoom' | 'wipe'
+export const SLIDE_ANIMS: SlideAnim[] = ['none', 'fade', 'fly', 'zoom', 'wipe']
 export interface DocSection {
   heading: string; points: string[]; text: string; notes: string
   /** missing in documents made before layouts existed: treat as 'bullets' */
@@ -123,10 +126,14 @@ export interface DocSection {
   points2?: string[]; label1?: string; label2?: string
   /** rows of a table; the first row is the header */
   table?: string[][]
+  /** slides only: entrance animation, and whether points come in one click at a time */
+  anim?: SlideAnim; stagger?: boolean
 }
 export interface AiDoc { title: string; subtitle: string; sections: DocSection[]; other_text: string }
 export interface DocRequest {
   kind: 'slides' | 'assignment' | 'notes'; className: string; subject: string; topic: string; count: number; notes: string; studentName?: string
+  /** slides: the school, college or university the talk is for */
+  institution?: string
   /** answers to the questions asked before making it */
   language?: 'bn' | 'en'; depth?: 'short' | 'detailed'
   /** notes only: a teacher's lesson note for class, or a study note to give students */
@@ -146,7 +153,7 @@ export const DOC_SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['heading', 'layout', 'points', 'points2', 'label1', 'label2', 'table', 'text', 'notes'],
+        required: ['heading', 'layout', 'points', 'points2', 'label1', 'label2', 'table', 'text', 'notes', 'anim', 'stagger'],
         properties: {
           heading: { type: 'string' },
           layout: { type: 'string', enum: ['bullets', 'two_column', 'compare', 'steps', 'table', 'highlight'] },
@@ -157,6 +164,8 @@ export const DOC_SCHEMA = {
           table: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
           text: { type: 'string' },
           notes: { type: 'string' },
+          anim: { type: 'string', enum: ['none', 'fade', 'fly', 'zoom', 'wipe'] },
+          stagger: { type: 'boolean' },
         },
       },
     },

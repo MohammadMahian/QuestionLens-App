@@ -8,7 +8,7 @@ import type { PaperState, ElementStyle } from '../store/paper.ts'
 import { segments, boardText } from './format.ts'
 import { splitRuns, unicodeToBijoy } from './bijoy.ts'
 import { richRuns, hasRich, type RichStyle } from './rich.ts'
-import { buildSections, questionLabel, sectionLabel, paperTotal, isMixed, shortOptions, answerText, LETTERS_BN } from './paperModel.ts'
+import { buildSections, questionLabel, sectionLabel, paperTotal, isMixed, shortOptions, answerText, letters, paperSettings, plabel } from './paperModel.ts'
 import { numerals } from './util.ts'
   /** A real tab element (<w:tab/>). A tab character inside the text is ignored by older Word (2007), which runs the options together. */ const TAB = () => new TextRun({ children: [new Tab()] })
 
@@ -56,7 +56,7 @@ function runs(text: string, o: RunOpts): ParagraphChild[] {
 
 /** The paper as a Word file; with answersOnly, just the answer key under a short header. */
 export async function exportDocx(p: PaperState, opts: { answersOnly?: boolean } = {}): Promise<Blob> {
-  const s = p.settings, h = p.header
+  const h = p.header, s = paperSettings(p.settings, h)
   const base = s.fontSize * 2
   const sections = buildSections(p.questions, s)
   const total = paperTotal(sections)
@@ -99,17 +99,17 @@ export async function exportDocx(p: PaperState, opts: { answersOnly?: boolean } 
   if (h.address) head.push(center(T(h.address, 'h:address', { size: Math.round(base * 0.85) }), 0, 'h:address'))
   if (h.examName) head.push(center(T(h.examName, 'h:examName', { bold: true, size: Math.round(base * 1.1) }), 0, 'h:examName'))
   if (s.layout === 'school') {
-    if (h.className || h.subject) head.push(center([...T(`${tx('l:class', 'শ্রেণি: ')}${h.className}`), new TextRun({ text: '      ' }), ...T(`${tx('l:subject', 'বিষয়: ')}${h.subject}`)]))
+    if (h.className || h.subject) head.push(center([...T(`${tx('l:class', plabel(s, 'class'))}${h.className}`), new TextRun({ text: '      ' }), ...T(`${tx('l:subject', plabel(s, 'subject'))}${h.subject}`)]))
   } else if (h.subject) {
-    const sub = sections.length === 1 && sections[0].type === 'mcq' ? '(বহুনির্বাচনি অভীক্ষা)' : sections.length === 1 && sections[0].type === 'cq' ? '(সৃজনশীল প্রশ্ন)' : ''
+    const sub = s.en ? '' : sections.length === 1 && sections[0].type === 'mcq' ? '(বহুনির্বাচনি অভীক্ষা)' : sections.length === 1 && sections[0].type === 'cq' ? '(সৃজনশীল প্রশ্ন)' : ''
     head.push(center([...T(h.subject, 'h:subject', { bold: true }), ...(sub ? T(` ${tx('l:subtitle', sub)}`) : [])], 0, 'h:subject'))
   }
   // the line under the header sits on the last header paragraph: an empty paragraph right
   // before a column break is dropped by older Word, and the line went missing
   const rule = { bottom: { style: BorderStyle.SINGLE, size: 12, color: '000000', space: 4 } }
   head.push(new Paragraph({ tabStops: rightTab, ...(h.instructions ? {} : { border: rule, spacing: { after: 100 } }), children: [
-    ...(h.time ? T(`${tx('l:time', 'সময়—')}${h.time}`) : []), TAB(),
-    ...T(`${tx('l:full', 'পূর্ণমান—')}${h.fullMarks || (total ? n(total) : '')}`),
+    ...(h.time ? T(`${tx('l:time', plabel(s, 'time'))}${h.time}`) : []), TAB(),
+    ...T(`${tx('l:full', plabel(s, 'full'))}${h.fullMarks || (total ? n(total) : '')}`),
   ] }))
   if (h.instructions) head.push(new Paragraph({ alignment: AlignmentType.JUSTIFIED, border: rule, indent: moved('h:instructions').indent, spacing: { before: moved('h:instructions').before, after: 100 }, children: T(h.instructions, 'h:instructions', { size: Math.round(base * 0.8) }) }))
 
@@ -160,7 +160,7 @@ export async function exportDocx(p: PaperState, opts: { answersOnly?: boolean } 
           const rows: TableRow[] = []
           for (let k = 0; k < q.items.length; k += per) rows.push(new TableRow({ cantSplit: true, children: q.items.slice(k, k + per).map((it, j) => new TableCell({
             width: { size: step, type: WidthType.DXA }, margins: { left: 0, right: 80 },
-            children: [new Paragraph({ indent: { left: 300, hanging: 300 }, keepNext: true, tabStops: [{ type: TabStopType.LEFT, position: 300 }], children: [...T(`${LETTERS_BN[k + j]}.`), TAB(), ...T(it.text, `q:${q.id}:${it.id}`, { mixed })] })],
+            children: [new Paragraph({ indent: { left: 300, hanging: 300 }, keepNext: true, tabStops: [{ type: TabStopType.LEFT, position: 300 }], children: [...T(`${letters(s)[k + j]}.`), TAB(), ...T(it.text, `q:${q.id}:${it.id}`, { mixed })] })],
           })) }))
           ps.push(new Table({ rows, indent: { size: IND, type: WidthType.DXA }, columnWidths: Array(per).fill(step), width: { size: step * per, type: WidthType.DXA },
             borders: { top: none, bottom: none, left: none, right: none, insideHorizontal: none, insideVertical: none } }))
@@ -170,7 +170,7 @@ export async function exportDocx(p: PaperState, opts: { answersOnly?: boolean } 
           ps.push(new Paragraph({
             indent: { left: IND }, keepNext: k + per < q.items.length,
             tabStops: Array.from({ length: per - 1 }, (_, j) => ({ type: TabStopType.LEFT, position: IND + step * (j + 1) })),
-            children: chunk.flatMap((it, j) => [...(j ? [TAB()] : []), ...T(`${LETTERS_BN[k + j]}. `), ...T(it.text, `q:${q.id}:${it.id}`, { mixed })]),
+            children: chunk.flatMap((it, j) => [...(j ? [TAB()] : []), ...T(`${letters(s)[k + j]}. `), ...T(it.text, `q:${q.id}:${it.id}`, { mixed })]),
           }))
         }
       }
@@ -178,7 +178,7 @@ export async function exportDocx(p: PaperState, opts: { answersOnly?: boolean } 
         q.items.forEach((it, k) => ps.push(new Paragraph({
           indent: { left: IND + 360, hanging: 360 }, keepNext: k < q.items.length - 1,
           tabStops: [{ type: TabStopType.LEFT, position: IND + 360 }, { type: TabStopType.RIGHT, position: colW }],
-          children: [...T(`${LETTERS_BN[k]}.`), TAB(), ...T(it.text, `q:${q.id}:${it.id}`, { mixed }),
+          children: [...T(`${letters(s)[k]}.`), TAB(), ...T(it.text, `q:${q.id}:${it.id}`, { mixed }),
             ...(s.showMarks && it.marks != null ? [TAB(), ...T(n(it.marks))] : [])],
         })))
       }
@@ -189,18 +189,18 @@ export async function exportDocx(p: PaperState, opts: { answersOnly?: boolean } 
   // ---------- answer key ----------
   // like the screen: MCQs as "১. ক" four to a row, other answers one per line
   const keyParas = (pageBreak: boolean) => {
-    const ps: Paragraph[] = [new Paragraph({ pageBreakBefore: pageBreak, alignment: AlignmentType.CENTER, spacing: { after: 120 }, children: T(tx('l:answers', 'উত্তরমালা'), 'l:answers', { bold: true, size: Math.round(base * 1.15) }) })]
+    const ps: Paragraph[] = [new Paragraph({ pageBreakBefore: pageBreak, alignment: AlignmentType.CENTER, spacing: { after: 120 }, children: T(tx('l:answers', plabel(s, 'answers')), 'l:answers', { bold: true, size: Math.round(base * 1.15) }) })]
     const quarter = Math.floor(CONTENT_W / 4)
     for (const sec of sections) {
       if (sec.name && sections.length > 1) ps.push(new Paragraph({ spacing: { before: 80 }, children: T(sec.name, null, { bold: true }) }))
       if (sec.type === 'mcq') {
         for (let k = 0; k < sec.questions.length; k += 4) ps.push(new Paragraph({
           tabStops: [1, 2, 3].map((j) => ({ type: TabStopType.LEFT, position: quarter * j })),
-          children: sec.questions.slice(k, k + 4).flatMap((q, j) => [...(j ? [TAB()] : []), ...T(`${questionLabel(s, sec, k + j, q)} ${answerText(q).split('.')[0]}`)]),
+          children: sec.questions.slice(k, k + 4).flatMap((q, j) => [...(j ? [TAB()] : []), ...T(`${questionLabel(s, sec, k + j, q)} ${answerText(q, s).split('.')[0]}`)]),
         }))
       } else sec.questions.forEach((q, i) => ps.push(new Paragraph({
         indent: { left: IND, hanging: IND }, tabStops: [{ type: TabStopType.LEFT, position: IND }],
-        children: [...T(questionLabel(s, sec, i, q)), TAB(), ...T(answerText(q), null, { mixed: isMixed(q, s, h) })],
+        children: [...T(questionLabel(s, sec, i, q)), TAB(), ...T(answerText(q, s), null, { mixed: isMixed(q, s, h) })],
       })))
     }
     return ps
@@ -210,7 +210,7 @@ export async function exportDocx(p: PaperState, opts: { answersOnly?: boolean } 
     const top: Paragraph[] = []
     if (h.institution) top.push(center(T(h.institution, null, { bold: true, size: Math.round(base * 1.1) })))
     if (h.examName) top.push(center(T(h.examName, null, { bold: true })))
-    const line = [h.className && `শ্রেণি: ${h.className}`, h.subject && `বিষয়: ${h.subject}`, h.setCode && `সেট: ${h.setCode}`].filter(Boolean).join('      ')
+    const line = [h.className && `${plabel(s, 'class')}${h.className}`, h.subject && `${plabel(s, 'subject')}${h.subject}`, h.setCode && `${plabel(s, 'set')}${h.setCode}`].filter(Boolean).join('      ')
     if (line) top.push(center(T(line), 80))
     docSections.splice(0, docSections.length, { columns: 1, children: [...top, ...keyParas(false)] })
   } else if (s.includeAnswerKey && p.questions.length) push(1, keyParas(true))

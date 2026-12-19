@@ -105,6 +105,11 @@ CREATE TABLE IF NOT EXISTS ai_usage (
 );
 `)
 
+// questions.hidden: a shared question its owner removed from their own list; it stays in the bank for
+// everyone else (shared questions are never deleted)
+if (!(db.prepare('PRAGMA table_info(questions)').all() as { name: string }[]).some((c) => c.name === 'hidden'))
+  db.exec('ALTER TABLE questions ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0')
+
 // providers.priority: the order in which models are tried when one fails (added after first release)
 if (!(db.prepare('PRAGMA table_info(providers)').all() as { name: string }[]).some((c) => c.name === 'priority'))
   db.exec('ALTER TABLE providers ADD COLUMN priority INTEGER NOT NULL DEFAULT 100')

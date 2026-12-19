@@ -73,10 +73,10 @@ function KindSearch({ subject, chosen, onPick, onClose }: { subject: string; cho
     document.addEventListener('mousedown', out); document.addEventListener('keydown', esc)
     return () => { document.removeEventListener('mousedown', out); document.removeEventListener('keydown', esc) }
   }, [onClose])
-  const NAMES: Record<QStyleGroup, string> = { common: t('সব বিষয়ে', 'All subjects'), bangla: t('বাংলা', 'Bangla'), english: 'English', science: t('গণিত ও বিজ্ঞান', 'Maths and science') }
+  const NAMES: Record<QStyleGroup, string> = { common: t('সব বিষয়ে', 'All subjects'), bangla: t('বাংলা', 'Bangla'), english1: 'English 1st Paper', english2: 'English 2nd Paper', science: t('গণিত ও বিজ্ঞান', 'Maths and science') }
   const groups = useMemo(() => {
     const first = subjectGroup(subject)
-    const order: QStyleGroup[] = first ? [first, ...(['common', 'bangla', 'english', 'science'] as QStyleGroup[]).filter((g) => g !== first)] : ['common', 'bangla', 'english', 'science']
+    const order: QStyleGroup[] = first ? [first, ...(first === 'english1' ? ['english2'] as QStyleGroup[] : first === 'english2' ? ['english1'] as QStyleGroup[] : []), ...(['common', 'bangla', 'english1', 'english2', 'science'] as QStyleGroup[]).filter((g) => g !== first && !(first.startsWith('english') && g.startsWith('english')))] : ['common', 'bangla', 'english1', 'english2', 'science']
     const needle = q.trim().toLowerCase()
     return order.map((g) => ({
       g, title: g === first ? `${NAMES[g]} — ${t('এই বিষয়ের জন্য', 'for this subject')}` : NAMES[g],

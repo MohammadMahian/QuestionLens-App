@@ -3,7 +3,7 @@
 // rule that tells the AI exactly how that kind looks.
 import type { QType } from './types.ts'
 
-export type QStyleGroup = 'common' | 'bangla' | 'english' | 'science'
+export type QStyleGroup = 'common' | 'bangla' | 'english1' | 'english2' | 'science'
 export interface QStyle { id: string; bn: string; en: string; group: QStyleGroup; base: QType; marks: number; rule: string }
 
 const s = (id: string, bn: string, en: string, group: QStyleGroup, base: QType, marks: number, rule: string): QStyle => ({ id, bn, en, group, base, marks, rule })
@@ -44,34 +44,47 @@ export const Q_STYLES: QStyle[] = [
   s('poribhasha', 'পারিভাষিক শব্দ', 'Technical terms (পরিভাষা)', 'bangla', 'short', 1, 'পারিভাষিক শব্দ: stem এ ইংরেজি পরিভাষা; answer এ বাংলা পরিভাষা।'),
   s('onubad', 'অনুবাদ (ইংরেজি থেকে বাংলা)', 'Translation into Bangla', 'bangla', 'broad', 5, 'অনুবাদ: stem এ ইংরেজি অনুচ্ছেদ, "বাংলায় অনুবাদ কর"; answer এ বাংলা অনুবাদ।'),
 
-  // English (questions written in English)
-  s('seen', 'Seen comprehension', 'Seen comprehension', 'english', 'broad', 10, 'Seen comprehension: stem has a textbook-style passage, then numbered questions (MCQ / answer the questions); answer gives all answers.'),
-  s('unseen', 'Unseen comprehension', 'Unseen comprehension', 'english', 'broad', 10, 'Unseen comprehension: stem has a new passage, then questions (true/false, answer the questions, or fill in the gaps); answer gives all answers.'),
-  s('cloze_clue', 'Cloze test with clues', 'Cloze test with clues', 'english', 'fill', 5, 'Cloze test with clues: stem has a box of words on the first line, then a passage with numbered gaps (a)___ … (e)___; answer lists the words.'),
-  s('cloze', 'Cloze test without clues', 'Cloze test without clues', 'english', 'fill', 5, 'Cloze test without clues: stem has a passage with numbered gaps (a)___ … (e)___; answer lists the words.'),
-  s('articles', 'Articles', 'Articles', 'english', 'fill', 5, 'Articles: a passage with gaps for a / an / the (or ×); answer lists them.'),
-  s('prepositions', 'Prepositions', 'Prepositions', 'english', 'fill', 5, 'Prepositions: a passage with gaps for prepositions; answer lists them.'),
-  s('verbs', 'Right form of verbs', 'Right form of verbs', 'english', 'fill', 5, 'Right form of verbs: a passage with verbs in brackets, e.g. (a) (go); answer gives the right forms.'),
-  s('narration', 'Narration', 'Narration', 'english', 'short', 5, 'Narration: a passage in direct (or indirect) speech; "Change the narrative style"; answer gives the changed passage.'),
-  s('transformation', 'Transformation of sentences', 'Transformation of sentences', 'english', 'short', 5, 'Transformation: a passage with underlined (marked with «») sentences and instructions in brackets; answer gives the changed sentences.'),
-  s('tag', 'Tag questions', 'Tag questions', 'english', 'fill', 5, 'Tag questions: sentences or a dialogue with tag gaps; answer lists the tags.'),
-  s('completing', 'Completing sentences', 'Completing sentences', 'english', 'fill', 5, 'Completing sentences: five sentence beginnings to complete; answer gives sample completions.'),
-  s('connectors', 'Connectors / linking words', 'Connectors', 'english', 'fill', 5, 'Connectors: a passage with gaps for linking words; answer lists them.'),
-  s('punctuation', 'Punctuation and capitalization', 'Punctuation and capitalization', 'english', 'short', 5, 'Punctuation and capitalization: a passage written without capitals and punctuation; answer gives the corrected passage.'),
-  s('suffix_prefix', 'Suffix and prefix', 'Suffix and prefix', 'english', 'fill', 5, 'Suffix and prefix: a passage with words in brackets to change with a suffix or prefix; answer gives the new words.'),
-  s('rearrange', 'Rearranging sentences', 'Rearranging', 'english', 'short', 10, 'Rearranging: stem gives 8–10 jumbled sentences marked (a)…(j) on separate lines; answer gives the right order.'),
-  s('match_en', 'Matching (Column A, B, C)', 'Matching (Columns)', 'english', 'short', 5, 'Matching: stem gives Column A | Column B | Column C rows on separate lines (one extra in C); answer gives the matched sentences.'),
-  s('substitution', 'Substitution table', 'Substitution table', 'english', 'short', 5, 'Substitution table: stem gives a table as rows "Column 1 | Column 2 | Column 3"; ask to make five sentences; answer gives them.'),
-  s('wh', 'Answering questions (WH)', 'Answering questions', 'english', 'short', 10, 'Answering questions: a short passage then five WH questions; answer gives the answers.'),
-  s('flow_chart', 'Information transfer / flow chart', 'Flow chart / information transfer', 'english', 'short', 5, 'Information transfer: a passage, then a flow chart or table drawn as lines with blanks; answer fills them.'),
-  s('summary_en', 'Summary (English)', 'Summary (English)', 'english', 'broad', 10, 'Summary: a passage; "Write a summary"; answer gives a sample summary.'),
-  s('paragraph_en', 'Paragraph (English)', 'Paragraph (English)', 'english', 'broad', 10, 'Paragraph: "Write a paragraph on …" with 4–5 guiding questions; answer gives a sample paragraph.'),
-  s('composition', 'Composition', 'Composition', 'english', 'broad', 20, 'Composition: a topic; answer gives an outline of a sample composition.'),
-  s('letter_en', 'Letter / email / application', 'Letter / email / application', 'english', 'broad', 10, 'Letter, email or application: the situation and what to write; answer gives a sample.'),
-  s('dialogue_en', 'Dialogue writing', 'Dialogue writing', 'english', 'broad', 10, 'Dialogue: who talks about what; answer gives a sample dialogue.'),
-  s('story_en', 'Completing a story', 'Completing a story', 'english', 'broad', 10, 'Story: the beginning of a story; "Complete the story"; answer gives a sample.'),
-  s('cv', 'CV with cover letter', 'CV with cover letter', 'english', 'broad', 10, 'CV: a job advertisement; "Write a CV with a cover letter"; answer gives the outline.'),
-  s('graph', 'Graph / chart description', 'Graph / chart description', 'english', 'broad', 10, 'Graph or chart: describe the data as a small table in the stem (or an SVG in figure); answer gives a sample description.'),
+  // English, as in the board syllabus and marks distribution (SSC/HSC English 1st and 2nd paper).
+  // Each item is one question: a passage or task with its numbered sub-items, worth the item's full marks.
+  // English 1st paper (reading and guided writing)
+  s('seen_mcq', 'Seen passage — Multiple choice questions', 'Seen passage — Multiple choice questions', 'english1', 'cq', 10, 'Seen passage MCQ: stem = "Read the text and answer the questions." and a textbook-style passage (from the English For Today lessons); parts = 10 MCQs, each written on one line as "question (a) … (b) … (c) … (d) …", each part 1 mark; answer = the right letters, e.g. "1. b 2. d …".'),
+  s('seen_qa', 'Seen passage — Answering questions', 'Seen passage — Answering questions', 'english1', 'cq', 10, 'Answering questions (seen): stem = "Answer the following questions." and the same kind of textbook passage; parts = 5 open or closed questions on it, 2 marks each; answer = a short model answer for each.'),
+  s('seen', 'Seen passage — MCQ and answering questions', 'Seen passage — MCQ and answering questions', 'english1', 'cq', 20, 'Seen passage: stem has a textbook-style passage; parts = first 10 MCQs (each "question (a) … (b) … (c) … (d) …", 1 mark), then 5 answering questions (2 marks); answer gives all answers.'),
+  s('gap_seen', 'Gap filling without clues (seen passage)', 'Gap filling without clues (seen passage)', 'english1', 'fill', 5, 'Gap filling without clues: "Read the text and fill in each gap with a suitable word." and a textbook passage with gaps (a)___ … (e)___; answer lists the words.'),
+  s('flow_chart', 'Information transfer / flow chart', 'Information transfer / flow chart', 'english1', 'short', 5, 'Information transfer: an unseen passage, then "Complete the table/flow chart with information from the text." drawn as rows "Who | What | …" with blanks (a)–(e); answer fills them.'),
+  s('summary_en', 'Summarizing', 'Summarizing', 'english1', 'broad', 10, 'Summarizing: an unseen passage; "Read the text and write a summary in your own words."; answer gives a model summary.'),
+  s('match_en', 'Matching (Column A, B, C)', 'Matching (Column A, B, C)', 'english1', 'short', 6, 'Matching: "Match the parts of the sentences in Column A, B and C to make complete sentences." Rows "(a) … | (i) … | (1) …" on separate lines, one extra in B and C; answer gives the full sentences.'),
+  s('rearrange', 'Rearranging sentences', 'Rearranging sentences', 'english1', 'short', 10, 'Rearranging: "Rearrange the following sentences in proper order to make a meaningful text." 8–10 jumbled sentences (a)…(j) on separate lines; answer gives the order, e.g. "c, a, e, …".'),
+  s('cloze_clue', 'Cloze test with clues', 'Cloze test with clues', 'english1', 'fill', 5, 'Cloze test with clues: "Fill in the gaps with suitable words from the box." The box of words on the first line, then a passage with gaps (a)___ … (j)___; answer lists the words.'),
+  s('cloze', 'Cloze test without clues', 'Cloze test without clues', 'english1', 'fill', 10, 'Cloze test without clues: "Fill in the gaps with appropriate words." A passage with gaps (a)___ … (j)___; answer lists the words.'),
+  s('wh', 'Unseen passage — Answering questions', 'Unseen passage — Answering questions', 'english1', 'cq', 10, 'Unseen passage: a new passage, parts = 5 WH questions on it (2 marks each); answer gives short model answers.'),
+  s('paragraph_qa', 'Writing a paragraph answering questions', 'Writing a paragraph answering questions', 'english1', 'broad', 10, 'Paragraph answering questions: "Write a paragraph on … by answering the following questions." then 5 guiding questions (a)–(e) on separate lines; answer gives a model paragraph.'),
+  s('story_en', 'Completing a story', 'Completing a story', 'english1', 'broad', 10, 'Completing a story: "Complete the following story." and its first 2–3 sentences; answer gives a model story with a title.'),
+  s('email', 'Writing an e-mail', 'Writing an e-mail', 'english1', 'broad', 10, 'E-mail: the situation and to whom; answer gives a model e-mail with To / Subject lines.'),
+  s('letter_informal', 'Informal letter', 'Informal letter', 'english1', 'broad', 10, 'Informal letter: write to a friend or relative about something; answer gives a model letter.'),
+  s('dialogue_en', 'Writing a dialogue', 'Writing a dialogue', 'english1', 'broad', 10, 'Dialogue: "Write a dialogue between … about …"; answer gives a model dialogue.'),
+  s('graph', 'Describing a graph / chart', 'Describing a graph / chart', 'english1', 'broad', 10, 'Graph/chart: "Look at the chart and describe it in your own words." Give the data as a small table in the stem (or an SVG bar chart in figure); answer gives a model description.'),
+  s('unseen', 'Unseen comprehension (true/false, gaps)', 'Unseen comprehension (true/false, gaps)', 'english1', 'broad', 10, 'Unseen comprehension: a new passage, then true/false or gap-filling items on it; answer gives all answers.'),
+
+  // English 2nd paper (grammar and composition)
+  s('articles', 'Gap filling without clues (articles, prepositions)', 'Gap filling without clues (articles, prepositions)', 'english2', 'fill', 5, 'Gap filling without clues: "Fill in the gaps with appropriate articles/prepositions." A passage with gaps (a)___ … (j)___ for a / an / the / × or prepositions; answer lists them.'),
+  s('prepositions', 'Gap filling without clues (prepositions)', 'Gap filling without clues (prepositions)', 'english2', 'fill', 5, 'Prepositions: a passage with gaps (a)___ … (j)___ for prepositions; answer lists them.'),
+  s('special_uses', 'Gap filling with clues (special uses)', 'Gap filling with clues (special uses)', 'english2', 'fill', 5, 'Special uses: sentences with gaps and clues in brackets for was born, have to, would rather, had better, let alone, as soon as, what\'s … like, introductory there/it; answer lists the words.'),
+  s('substitution', 'Substitution table', 'Substitution table', 'english2', 'short', 6, 'Substitution table: "Make six sentences from the following substitution table." The table as rows "Column 1 | Column 2 | Column 3"; answer gives the sentences.'),
+  s('verbs', 'Right form of verbs', 'Right form of verbs', 'english2', 'fill', 10, 'Right form of verbs: "Complete the text with the right forms of the verbs in brackets." A passage with (a) (go) … (j); answer gives the forms.'),
+  s('transformation', 'Changing sentences (transformation)', 'Changing sentences (transformation)', 'english2', 'short', 10, 'Changing sentences: "Change the sentences as directed." A passage whose sentences are marked (a)…(e) with the instruction in brackets (voice, degree, affirmative/negative, assertive/exclamatory/imperative, simple/complex/compound); answer gives the changed sentences.'),
+  s('narration', 'Narrative style (direct and indirect speech)', 'Narrative style (direct and indirect speech)', 'english2', 'short', 7, 'Narration: "Change the narrative style of the following text." A short text in direct (or indirect) speech; answer gives the changed text.'),
+  s('completing', 'Completing sentences', 'Completing sentences', 'english2', 'fill', 5, 'Completing sentences: "Complete the following sentences." Five beginnings (a)–(e) that test conditionals, gerunds, infinitives, participles or clauses; answer gives model completions.'),
+  s('suffix_prefix', 'Use of suffix and prefix', 'Use of suffix and prefix', 'english2', 'fill', 7, 'Suffix and prefix: a passage with words in brackets to change by adding a suffix or prefix, gaps (a)…; answer gives the new words.'),
+  s('tag', 'Tag questions', 'Tag questions', 'english2', 'fill', 7, 'Tag questions: "Add tag questions to the following sentences/dialogue." Gaps (a)…; answer lists the tags.'),
+  s('punctuation', 'Punctuation and capitalization', 'Punctuation and capitalization', 'english2', 'short', 5, 'Punctuation: "Use capital letters and punctuation marks where necessary." A passage written without them; answer gives the corrected passage.'),
+  s('connectors', 'Use of sentence connectors', 'Use of sentence connectors', 'english2', 'fill', 7, 'Sentence connectors: "Fill in the gaps with suitable sentence connectors." A passage with gaps (a)…; answer lists them.'),
+  s('modifiers', 'Use of modifiers', 'Use of modifiers', 'english2', 'fill', 5, 'Modifiers: "Use modifiers as directed in the blank spaces." A passage with gaps and the kind of modifier in brackets; answer lists them.'),
+  s('synonyms', 'Synonyms and antonyms', 'Synonyms and antonyms', 'english2', 'fill', 7, 'Synonyms/antonyms: "Read the text and write the synonyms/antonyms of the underlined words." Marked words «…» in a passage; answer lists them.'),
+  s('paragraph_en', 'Writing a paragraph', 'Writing a paragraph', 'english2', 'broad', 10, 'Paragraph: "Write a paragraph on …" (description, listing, comparison and contrast, or cause and effect; about 200 words); answer gives a model paragraph.'),
+  s('cv', 'CV with a cover letter', 'CV with a cover letter', 'english2', 'broad', 15, 'CV: a job advertisement; "Write a CV with a cover letter for the post."; answer gives the outline of the CV and letter.'),
+  s('letter_en', 'Formal letter / application', 'Formal letter / application', 'english2', 'broad', 10, 'Formal letter: complaint, notice, application, purchase order or reply; the situation; answer gives a model letter.'),
+  s('composition', 'Composition', 'Composition', 'english2', 'broad', 15, 'Composition: a topic; answer gives the outline of a model composition.'),
 
   // Maths and science
   s('math_problem', 'অঙ্ক / সমস্যা সমাধান', 'Maths problem', 'science', 'broad', 4, 'অঙ্ক: সংখ্যা দিয়ে সমস্যা; answer এ ধাপে ধাপে সমাধান ও চূড়ান্ত উত্তর।'),
@@ -85,13 +98,16 @@ export const Q_STYLES: QStyle[] = [
 
 export const STYLE_BY_ID = new Map(Q_STYLES.map((x) => [x.id, x]))
 
-/** Which group fits a subject best, so its kinds can be shown first. */
+/** Which group fits a subject best, so its kinds can be shown first (English: the paper's own items). */
 export function subjectGroup(subject: string): QStyleGroup | null {
   if (/বাংলা(?! ?দেশ)/.test(subject)) return 'bangla'
-  if (/english|ইংরেজি/i.test(subject)) return 'english'
+  if (/english|ইংরেজি/i.test(subject)) return /2nd|second|২য়|দ্বিতীয়/i.test(subject) ? 'english2' : 'english1'
   if (/গণিত|বিজ্ঞান|পদার্থ|রসায়ন|জীব|হিসাব|তথ্য ও যোগাযোগ|ict|math|science|physics|chemistry|biology/i.test(subject)) return 'science'
   return null
 }
 
 /** The kind a question was made as, or the plain kind for its base shape. */
 export const styleOf = (q: { type: QType; style?: string }): QStyle | undefined => (q.style ? STYLE_BY_ID.get(q.style) : undefined)
+
+/** English items are written in English. */
+export const isEnglishStyle = (st: QStyle) => st.group === 'english1' || st.group === 'english2'

@@ -93,12 +93,13 @@ interface QRow { id: string; owner_id: number; shared: number; data: string; own
 const rowToQ = (r: QRow) => ({ ...(JSON.parse(r.data) as Question), ownerId: r.owner_id, ownerName: r.owner_name, shared: !!r.shared })
 
 core.get('/questions', requireUser, (req, res) => {
-  // bank: the teacher's own questions plus every question other teachers shared
+  // bank: the teacher's own questions (not the shared ones they removed) plus every question other teachers shared
   const s = String(req.query.scope ?? '')
   const scope = s === 'shared' || s === 'mine' || s === 'bank' ? s : s === 'all' && req.user!.role === 'admin' ? 'all' : 'bank'
-  const where = scope === 'mine' ? 'q.owner_id = ?' : scope === 'shared' ? '(q.shared = 1 AND q.owner_id != ?)' : scope === 'bank' ? '(q.owner_id = ? OR q.shared = 1)' : '?'
+  const where = scope === 'mine' ? '(q.owner_id = :me AND q.hidden = 0)' : scope === 'shared' ? '(q.shared = 1 AND q.owner_id != :me)'
+    : scope === 'bank' ? '((q.owner_id = :me AND q.hidden = 0) OR (q.shared = 1 AND q.owner_id != :me))' : '1'
   const sql = `SELECT q.*, u.name owner_name FROM questions q JOIN users u ON u.id = q.owner_id WHERE ${where} ORDER BY q.updated_at DESC`
-  const rows = db.prepare(sql).all(scope === 'all' ? 1 : req.user!.id) as unknown as QRow[]
+  const rows = (scope === 'all' ? db.prepare(sql).all() : db.prepare(sql).all({ me: req.user!.id })) as unknown as QRow[]
   res.json(rows.map(rowToQ))
 })
 
@@ -108,7 +109,7 @@ function cleanQuestion(q: unknown): Question | null {
   const x = q as Question | null
   if (!x || typeof x !== 'object' || !x.id || !TYPES.has(String(x.type))) return null
   const m = (x.meta && typeof x.meta === 'object' ? x.meta : {}) as Partial<Question['meta']>
-  return { ...x, id: String(x.id).slice(0, 80), stem: String(x.stem ?? ''), items: Array.isArray(x.items) ? x.items : [],
+  return { ...x, ...(x.style ? { style: String(x.style).slice(0, 40) } : {}), id: String(x.id).slice(0, 80), stem: String(x.stem ?? ''), items: Array.isArray(x.items) ? x.items : [],
     meta: { ...m, className: String(m.className ?? ''), subject: String(m.subject ?? ''), chapter: String(m.chapter ?? '') } as Question['meta'] }
 }
 
@@ -119,7 +120,7 @@ core.post('/questions', requireUser, (req, res) => {
   const shared = (req.body?.shared ?? req.user!.autoShare) ? 1 : 0
   const ins = db.prepare(`INSERT INTO questions(id, owner_id, shared, data, class_name, subject, type, created_at, updated_at)
     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET data = excluded.data, shared = MAX(questions.shared, excluded.shared), class_name = excluded.class_name, subject = excluded.subject, type = excluded.type, updated_at = excluded.updated_at
+    ON CONFLICT(id) DO UPDATE SET data = excluded.data, shared = MAX(questions.shared, excluded.shared), hidden = 0, class_name = excluded.class_name, subject = excluded.subject, type = excluded.type, updated_at = excluded.updated_at
     WHERE questions.owner_id = excluded.owner_id`)
   // Self-learning (admin can switch it off): an AI question saved without any change becomes a sample of
   // good work. A teacher's fix waits for the admin (it goes into every teacher's prompts), unless the admin made it.
@@ -162,7 +163,8 @@ core.post('/questions', requireUser, (req, res) => {
 core.put('/questions/:id', requireUser, (req, res) => {
   const q = cleanQuestion({ ...req.body, id: req.params.id }) as (Question & { shared?: boolean }) | null
   if (!q) return void res.status(400).json({ error: 'bad_request', message: 'প্রশ্নটি ঠিকমতো আসেনি' })
-  const r = db.prepare(`UPDATE questions SET data = ?, shared = ?, class_name = ?, subject = ?, type = ?, updated_at = ?
+  // a question once shared stays shared
+  const r = db.prepare(`UPDATE questions SET data = ?, shared = MAX(shared, ?), class_name = ?, subject = ?, type = ?, updated_at = ?
     WHERE id = ? AND (owner_id = ? OR ? = 'admin')`)
     .run(JSON.stringify({ ...q, shared: undefined, ownerId: undefined, ownerName: undefined, updatedAt: Date.now() }), q.shared ? 1 : 0, q.meta.className, q.meta.subject, q.type, Date.now(), String(req.params.id), req.user!.id, req.user!.role)
   res.json({ ok: r.changes > 0 })
@@ -170,10 +172,14 @@ core.put('/questions/:id', requireUser, (req, res) => {
 
 core.post('/questions/delete', requireUser, (req, res) => {
   const ids = (req.body?.ids ?? []) as string[]
-  const del = db.prepare("DELETE FROM questions WHERE id = ? AND (owner_id = ? OR ? = 'admin') RETURNING data")
+  // A shared question is never deleted: it only leaves its owner's list and stays in the bank for
+  // everyone else. Questions that were never shared are deleted. The admin can still delete anything.
+  const isAdmin = req.user!.role === 'admin'
+  const del = db.prepare(`DELETE FROM questions WHERE id = ? AND (${isAdmin ? '1' : 'owner_id = ? AND shared = 0'}) RETURNING data`)
+  const hide = db.prepare('UPDATE questions SET hidden = 1 WHERE id = ? AND owner_id = ? AND shared = 1 RETURNING data')
   let n = 0
   for (const id of ids) {
-    const row = del.get(id, req.user!.id, req.user!.role) as { data: string } | undefined
+    const row = (isAdmin ? del.get(String(id)) : (del.get(String(id), req.user!.id) ?? hide.get(String(id), req.user!.id))) as { data: string } | undefined
     if (!row) continue
     n++
     // a deleted AI question counts against the model that wrote it
@@ -184,8 +190,11 @@ core.post('/questions/delete', requireUser, (req, res) => {
 
 core.post('/questions/share', requireUser, (req, res) => {
   const ids = (req.body?.ids ?? []) as string[]
+  // sharing cannot be undone (shared questions belong to the whole bank); only the admin can unshare
+  const on = req.body?.shared ? 1 : 0
+  if (!on && req.user!.role !== 'admin') return void res.status(400).json({ error: 'bad_request', message: 'শেয়ার করা প্রশ্ন আর ব্যক্তিগত করা যায় না' })
   const up = db.prepare("UPDATE questions SET shared = ? WHERE id = ? AND (owner_id = ? OR ? = 'admin')")
-  for (const id of ids) up.run(req.body?.shared ? 1 : 0, id, req.user!.id, req.user!.role)
+  for (const id of ids) up.run(on, String(id), req.user!.id, req.user!.role)
   res.json({ ok: true })
 })
 
