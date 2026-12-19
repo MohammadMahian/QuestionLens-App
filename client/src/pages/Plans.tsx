@@ -42,6 +42,8 @@ export function PlansPage() {
     </div>
   )
   const pendingNote = <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">{t('আগের পেমেন্ট যাচাই হচ্ছে — অনুমোদনের পর আবার কেনা যাবে।', 'Your last payment is being checked — you can buy again once it is approved.')}</p>
+  // the Free card shows the free plan, not a package the teacher has now
+  const free = plan.free ?? plan.limits
   const feature = (text: string) => <li className="flex gap-2"><Check className="mt-0.5 size-4 shrink-0 text-emerald-600" />{text}</li>
 
   return (
@@ -52,17 +54,17 @@ export function PlansPage() {
       </div>
 
       <div className="grid gap-4 md:grid-cols-2">
-        <Card className={cx(!paid && 'ring-2 ring-brand-500/40')}>
+        <Card className={cx(!paid && !plan.package && 'ring-2 ring-brand-500/40')}>
           <div className="flex h-full flex-col gap-4 p-5">
             <div className="flex items-center gap-2">
               <Sparkles className="size-5 text-slate-500" /><h2 className="text-lg font-semibold">{t('ফ্রি', 'Free')}</h2>
-              {!paid && <Badge color="brand">{t('আপনার প্ল্যান', 'Your plan')}</Badge>}
+              {!paid && !plan.package && <Badge color="brand">{t('আপনার প্ল্যান', 'Your plan')}</Badge>}
             </div>
             <p className="text-3xl font-bold">৳{uiNum(0)}</p>
             <ul className="space-y-2 text-sm">
-              {feature(t(`দিনে ${uiNum(plan.limits.aiPerDay)} বার AI (প্রশ্ন, স্লাইড, অ্যাসাইনমেন্ট)`, `${plan.limits.aiPerDay} AI uses a day (questions, slides, assignments)`))}
-              {feature(t(`দিনে ${uiNum(plan.limits.imagesPerDay)}টি ছবি/পাতা থেকে প্রশ্ন`, `Questions from ${plan.limits.imagesPerDay} pictures/pages a day`))}
-              {feature(t(`${uiNum(plan.limits.papers)}টি প্রশ্নপত্র সংরক্ষণ`, `Save ${plan.limits.papers} question paper${plan.limits.papers === 1 ? '' : 's'}`))}
+              {feature(t(`দিনে ${uiNum(free.aiPerDay)} বার AI (প্রশ্ন, স্লাইড, অ্যাসাইনমেন্ট)`, `${free.aiPerDay} AI uses a day (questions, slides, assignments)`))}
+              {feature(t(`দিনে ${uiNum(free.imagesPerDay)}টি ছবি/পাতা থেকে প্রশ্ন`, `Questions from ${free.imagesPerDay} pictures/pages a day`))}
+              {feature(t(`${uiNum(free.papers)}টি প্রশ্নপত্র সংরক্ষণ`, `Save ${free.papers} question paper${free.papers === 1 ? '' : 's'}`))}
               {feature(t('প্রশ্ন ব্যাংক, OMR, Word/PDF নামানো', 'Question bank, OMR, Word/PDF download'))}
             </ul>
           </div>
@@ -87,7 +89,7 @@ export function PlansPage() {
                 ? <p className="text-sm text-slate-600 dark:text-slate-400">{t('আপনার অ্যাকাউন্টে স্থায়ীভাবে আনলিমিটেড চালু আছে।', 'Unlimited is on for your account for good.')}</p>
                 : pending
                   ? <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">{t('আপনার পেমেন্ট যাচাই হচ্ছে। অ্যাডমিন অনুমোদন দিলেই চালু হবে।', 'Your payment is being checked. It starts once the admin approves it.')}</p>
-                  : <Button variant="primary" className="w-full" icon={<Crown className="size-4" />} onClick={() => setBuy({ kind: 'unlimited', title: t('আনলিমিটেড সাবস্ক্রিপশন', 'Unlimited subscription'), options: monthOptions(plan.prices) })}>{plan.plan === 'paid' ? t('মেয়াদ বাড়ান', 'Extend') : t('আনলিমিটেড নিন', 'Go unlimited')}</Button>}
+                  : <Button variant="primary" className="w-full" icon={<Crown className="size-4" />} disabled={!Object.values(plan.prices).some(Boolean)} onClick={() => setBuy({ kind: 'unlimited', title: t('আনলিমিটেড সাবস্ক্রিপশন', 'Unlimited subscription'), options: monthOptions(plan.prices).filter((o) => o.price) })}>{plan.plan === 'paid' ? t('মেয়াদ বাড়ান', 'Extend') : t('আনলিমিটেড নিন', 'Go unlimited')}</Button>}
             </div>
           </div>
         </Card>

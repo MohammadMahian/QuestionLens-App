@@ -30,7 +30,12 @@ export const errorText = (e: unknown, lang: 'bn' | 'en' = 'bn'): string => {
   if (e instanceof ApiError) {
     const map: Record<string, [string, string]> = {
       bad_login: ['ইউজারনেম বা পাসওয়ার্ড ভুল', 'Wrong username or password'],
-      too_many: ['অনেকবার ভুল হয়েছে — ১৫ মিনিট পরে চেষ্টা করুন', 'Too many attempts — try again in 15 minutes'],
+      too_many: ['অনেকবার চেষ্টা হয়েছে। কিছুক্ষণ পরে আবার চেষ্টা করুন', 'Too many attempts. Try again a little later'],
+      done: ['এই অনুরোধটি আগেই নিষ্পত্তি হয়েছে', 'This request was already decided'],
+      not_found: ['খুঁজে পাওয়া যায়নি', 'Not found'],
+      user_gone: ['এই শিক্ষকের অ্যাকাউন্ট আর নেই', 'This teacher\'s account no longer exists'],
+      package_gone: ['এই প্যাকেজটি আর নেই। আগে প্যাকেজটি আবার যোগ করুন', 'This package no longer exists. Add it back first'],
+      conflict: ['এটি অন্য কারো, সংরক্ষণ হয়নি', 'This belongs to someone else and was not saved'],
       username_taken: ['এই ইউজারনেম আগে থেকেই আছে', 'That username is taken'],
       forbidden: ['অনুমতি নেই', 'Not allowed'],
       invalid: ['তথ্য সঠিক নয়', 'Invalid input'],

@@ -6,7 +6,7 @@ import {
   hashPassword, verifyPassword, createSession, requireUser, findUserForLogin, toUser, endSessions, sessionToken, isSecure,
   type UserRow,
 } from '../auth.ts'
-import { limitsFor, freeLimits, usedToday, prices, paymentInfo, PLAN_MONTHS, packages, creditPacks, activePackage, creditsOf } from '../plan.ts'
+import { limitsFor, ownLimits, freeLimits, usedToday, prices, paymentInfo, PLAN_MONTHS, packages, creditPacks, activePackage, creditsOf } from '../plan.ts'
 import { mailReady, sendMail, resetMail, codeMail, notifyPasswordChanged, notifyEmailChanged } from '../mail.ts'
 
 export const account = Router()
@@ -210,7 +210,7 @@ account.get('/me/plan', requireUser, (req, res) => {
   const papers = (db.prepare('SELECT COUNT(*) n FROM papers WHERE owner_id = ?').get(u.id) as { n: number }).n
   const requests = (db.prepare('SELECT * FROM subscriptions WHERE user_id = ? ORDER BY id DESC LIMIT 20').all(u.id) as unknown as SubRow[]).map(subOut)
   const req2 = db.prepare('SELECT limit_request, limit_request_at FROM users WHERE id = ?').get(u.id) as { limit_request: string; limit_request_at: number | null }
-  res.json({ limitRequest: req2.limit_request_at ? { note: req2.limit_request, at: req2.limit_request_at } : null, plan: u.plan, planKind: u.planKind, until: u.planUntil, limits: limitsFor(u.id), used: { ...usedToday(u.id), papers }, prices: prices(), payment: paymentInfo(), requests,
+  res.json({ limitRequest: req2.limit_request_at ? { note: req2.limit_request, at: req2.limit_request_at } : null, plan: u.plan, planKind: u.planKind, until: u.planUntil, limits: limitsFor(u.id), free: ownLimits(u.id), used: { ...usedToday(u.id), papers }, prices: prices(), payment: paymentInfo(), requests,
     packages: packages(), creditPacks: creditPacks(), credits: creditsOf(u.id), package: activePackage(u.id) })
 })
 

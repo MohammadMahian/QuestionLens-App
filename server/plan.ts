@@ -88,10 +88,14 @@ export function activePackage(userId: number): (Package & { until: number }) | n
 export const creditsOf = (userId: number) => (db.prepare('SELECT credits FROM users WHERE id = ?').get(userId) as { credits: number } | undefined)?.credits ?? 0
 
 /** The limits for one teacher: the admin's own numbers for them, else the site's; a running package raises them. */
-export function limitsFor(userId: number) {
+/** The teacher's free-plan limits, before any package: the admin's own numbers for them, else the site's. */
+export function ownLimits(userId: number) {
   const base = freeLimits()
   const u = db.prepare('SELECT free_ai, free_images, free_papers FROM users WHERE id = ?').get(userId) as { free_ai: number | null; free_images: number | null; free_papers: number | null } | undefined
-  const own = { aiPerDay: u?.free_ai ?? base.aiPerDay, imagesPerDay: u?.free_images ?? base.imagesPerDay, papers: u?.free_papers ?? base.papers }
+  return { aiPerDay: u?.free_ai ?? base.aiPerDay, imagesPerDay: u?.free_images ?? base.imagesPerDay, papers: u?.free_papers ?? base.papers }
+}
+export function limitsFor(userId: number) {
+  const own = ownLimits(userId)
   const pk = activePackage(userId)
   return pk ? { aiPerDay: Math.max(own.aiPerDay, pk.ai), imagesPerDay: Math.max(own.imagesPerDay, pk.images), papers: Math.max(own.papers, pk.papers) } : own
 }

@@ -9,10 +9,10 @@ import { Sparkles, BookOpenText, ImagePlus, Trash2, Square, Wand2, FileText, Loa
 import { Q_TYPES, type Difficulty, type GenerateRequest, type Question } from '../../../shared/types.ts'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { useAuth } from '../store/auth.ts'
-import { Badge, Button, Card, Empty, Field, IconButton, Input, Modal, Segmented, Select, Textarea, toast, cx } from '../components/ui.tsx'
+import { Badge, Button, Card, Confirm, Empty, Field, IconButton, Input, Modal, Segmented, Select, Textarea, toast, cx } from '../components/ui.tsx'
 import { QuestionList, saveToBank } from '../components/QuestionList.tsx'
 import { usePaper, addToPaper, newPaperId } from '../store/paper.ts'
-import { snapshot } from './Paper.tsx'
+import { keepOpenPaper } from './Paper.tsx'
 import { go } from '../App.tsx'
 import { typeLabel, diffLabel } from '../lib/labels.ts'
 import { loadFile, ACCEPT, MAX_PAGES } from '../lib/docs.ts'
@@ -142,6 +142,7 @@ function SingleCreate() {
   }, [busy])
   const [prog, pc] = useAiProgress()
   const [toPaperAsk, setToPaperAsk] = useState(false)
+  const [limitAsk, setLimitAsk] = useState(false)
   const [toPaperBusy, setToPaperBusy] = useState(false)
   const [filter, setFilter] = useState<'all' | Exclude<Difficulty, ''>>('all')
   const abort = useRef<AbortController | null>(null)
@@ -291,18 +292,19 @@ function SingleCreate() {
   }
 
   /** One click: save the questions to the bank, put them in the paper and open the paper. */
-  const finishToPaper = async (mode: 'append' | 'replace' | 'new') => {
+  const finishToPaper = async (mode: 'append' | 'replace' | 'new', dropOpen = false) => {
     setToPaperAsk(false)
     const valid = s.results.filter((q) => q.stem.trim() || q.items.some((i) => i.text.trim()))
     if (!valid.length) return toast(t('প্রশ্নপত্রে দেওয়ার মতো কোনো প্রশ্ন নেই', 'No questions to put in the paper'), 'error')
     setToPaperBusy(true)
     try {
+      // keep the open paper first: if the plan cannot save it, ask before anything else happens
+      if (mode === 'new' && !dropOpen && (await keepOpenPaper()) === 'limit') return setLimitAsk(true)
       await saveToBank(valid)
       if (mode === 'replace') usePaper.getState().set({ questions: [], texts: {} })
       if (mode === 'new') {
         // keep the old paper in the saved list, then start a fresh one (institution details stay)
         const old = usePaper.getState()
-        await api(`/papers/${old.id}`, { method: 'PUT', body: snapshot(old) })
         old.set({ id: newPaperId(), title: '', questions: [], texts: {}, styles: {} })
       }
       addToPaper(valid)
@@ -454,6 +456,10 @@ function SingleCreate() {
             </>}>
             <p className="text-slate-600 dark:text-slate-300">{t(`বর্তমান প্রশ্নপত্রে ${uiNum(usePaper.getState().questions.length)}টি প্রশ্ন আছে। নতুন ${uiNum(s.results.length)}টি প্রশ্ন কী করবেন? "নতুন প্রশ্নপত্র" বাছলে বর্তমানটি সংরক্ষিত তালিকায় থেকে যাবে।`, `The current paper has ${usePaper.getState().questions.length} questions. What should happen with the ${s.results.length} new ones? "New paper" keeps the current one in the saved list.`)}</p>
           </Modal>
+          <Confirm open={limitAsk} onClose={() => setLimitAsk(false)} danger onConfirm={() => { setLimitAsk(false); finishToPaper('new', true) }}
+            title={t('খোলা প্রশ্নপত্রটি সংরক্ষণ হবে না', 'The open paper will not be saved')}
+            text={t('আপনার প্ল্যানে আর প্রশ্নপত্র সংরক্ষণ করা যায় না। এগোলে খোলা প্রশ্নপত্রটি হারিয়ে যাবে। চাইলে আগে সেটি Word/PDF নামিয়ে রাখুন, অথবা "আগেরগুলোর পরে যোগ করুন" বাছুন।', 'Your plan cannot save more papers. If you go on, the open paper is lost. Download it first, or choose "Add after them".')}
+            confirmLabel={t('না রেখেই নতুন', 'New without it')} cancelLabel={t('বাতিল', 'Cancel')} />
         </div>
       </div>
     </div>

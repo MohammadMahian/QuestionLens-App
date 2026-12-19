@@ -9,6 +9,8 @@ import { Badge, Button, Card, Field, Input, Modal, Segmented, Switch, toast, cx 
 export interface PlanInfo {
   plan: 'free' | 'paid' | 'unlimited'; planKind: string; until: number | null
   limits: { aiPerDay: number; imagesPerDay: number; papers: number }
+  /** the free plan's limits for this teacher, without a package */
+  free?: { aiPerDay: number; imagesPerDay: number; papers: number }
   used: { ai: number; images: number; papers: number }
   prices: Record<string, string>
   payment: { bkash: string; nagad: string; note: string }

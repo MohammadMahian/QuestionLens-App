@@ -338,13 +338,14 @@ function Dashboard() {
         {tile(t('প্রশ্নপত্র', 'Papers'), s.papers)}
         {tile(t('আজ AI ব্যবহার', 'AI calls today'), s.aiToday, s.aiFailedToday ? t(`${uiNum(s.aiFailedToday)}টি ব্যর্থ`, `${s.aiFailedToday} failed`) : undefined)}
       </div>
-      <div className="grid gap-4 xl:grid-cols-2">
+      <div className="grid gap-4 xl:grid-cols-2 [&>*]:min-w-0">
         <Card title={t('শেষ ১৪ দিনের AI ব্যবহার', 'AI calls, last 14 days')}>
           <div className="p-4">
             {s.aiByDay.every((d) => !d.ok && !d.failed) ? <p className="py-8 text-center text-sm text-slate-500">{t('এখনো কোনো ব্যবহার নেই', 'No usage yet')}</p> : (
               <>
               <div className="mb-2 flex gap-4 text-xs text-slate-500"><span className="flex items-center gap-1"><span className="size-2.5 rounded-sm bg-brand-500" />{t('সফল', 'OK')}</span><span className="flex items-center gap-1"><span className="size-2.5 rounded-sm bg-red-400" />{t('ব্যর্থ', 'Failed')}</span></div>
-              <div className="flex h-44 items-end justify-center gap-1.5">
+              {/* on a phone the 14 days scroll inside the card instead of widening the page */}
+              <div className="overflow-x-auto"><div className="flex h-44 min-w-[26rem] items-end justify-center gap-1.5">
                 {s.aiByDay.map((d) => (
                   <div key={d.day} className="flex max-w-14 flex-1 flex-col items-center gap-1" title={t(`${dayLabel(d.day, 'bn')}: সফল ${uiNum(d.ok)}, ব্যর্থ ${uiNum(d.failed)}`, `${dayLabel(d.day, 'en')}: ${d.ok} OK, ${d.failed} failed`)}>
                     <span className="text-[11px] tabular-nums text-slate-600 dark:text-slate-300">{uiNum(d.ok)}{d.failed > 0 && <span className="text-red-500">/{uiNum(d.failed)}</span>}</span>
@@ -355,7 +356,7 @@ function Dashboard() {
                     <span className="whitespace-nowrap text-[10px] text-slate-500">{dayLabel(d.day, lang)}</span>
                   </div>
                 ))}
-              </div>
+              </div></div>
               </>
             )}
           </div>
@@ -385,15 +386,22 @@ function Dashboard() {
 }
 
 // ---------- users ----------
-interface AdminUser { id: number; username: string; name: string; role: Role; active: boolean; dailyAiLimit: number | null; questions: number; aiToday: number; aiTotal: number; phone: string; email: string; planKind: 'free' | 'paid' | 'unlimited'; planUntil: number | null; freeAi: number | null; freeImages: number | null; freePapers: number | null; limitRequest: { note: string; at: number } | null }
+interface AdminUser { id: number; username: string; name: string; role: Role; active: boolean; dailyAiLimit: number | null; questions: number; aiToday: number; aiTotal: number; phone: string; email: string; planKind: 'free' | 'paid' | 'unlimited'; planUntil: number | null; freeAi: number | null; freeImages: number | null; freePapers: number | null; limitRequest: { note: string; at: number } | null; packageId: string | null; packageName: string | null; packageUntil: number | null; credits: number }
 
 /** The plan as it stands today: a paid plan past its end is free again. */
-function PlanBadge({ u }: { u: Pick<AdminUser, 'role' | 'planKind' | 'planUntil'> }) {
+function PlanBadge({ u }: { u: Pick<AdminUser, 'role' | 'planKind' | 'planUntil' | 'packageName' | 'packageUntil' | 'credits'> }) {
   const t = useT()
   const lang = useUi((s) => s.lang)
+  const day = (ms: number) => new Date(ms).toLocaleDateString(lang === 'bn' ? 'bn-BD' : 'en-GB')
   if (u.role === 'admin' || u.planKind === 'unlimited') return <Badge color="green">{t('আনলিমিটেড', 'Unlimited')}</Badge>
-  if (u.planKind === 'paid' && (u.planUntil ?? 0) > Date.now()) return <Badge color="green" className="whitespace-nowrap">{t('পেইড', 'Paid')} · {new Date(u.planUntil!).toLocaleDateString(lang === 'bn' ? 'bn-BD' : 'en-GB')}</Badge>
-  return <Badge color={u.planKind === 'paid' ? 'amber' : 'slate'}>{u.planKind === 'paid' ? t('মেয়াদ শেষ', 'Expired') : t('ফ্রি', 'Free')}</Badge>
+  if (u.planKind === 'paid' && (u.planUntil ?? 0) > Date.now()) return <Badge color="green" className="whitespace-nowrap">{t('পেইড', 'Paid')} · {day(u.planUntil!)}</Badge>
+  // a free account may also hold a package and credits: the admin must see what the teacher paid for
+  const pkg = u.packageName && (u.packageUntil ?? 0) > Date.now()
+  return (<>
+    {pkg ? <Badge color="brand" className="whitespace-nowrap">{u.packageName} · {day(u.packageUntil!)}</Badge>
+      : <Badge color={u.planKind === 'paid' ? 'amber' : 'slate'}>{u.planKind === 'paid' ? t('মেয়াদ শেষ', 'Expired') : t('ফ্রি', 'Free')}</Badge>}
+    {u.credits > 0 && <Badge color="amber" className="ml-1 whitespace-nowrap">{t(`${uiNum(u.credits)} ক্রেডিট`, `${u.credits} credits`)}</Badge>}
+  </>)
 }
 const dayInput = (ms: number | null | undefined) => (ms ? new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 10) : '')
 
@@ -402,6 +410,7 @@ function UsersTab() {
   const lang = useUi((s) => s.lang)
   const me = useAuth((s) => s.user)!
   const [list, reload] = useLoad<AdminUser[]>('/admin/users')
+  const [offers] = useLoad<{ packages: { id: string; name: string }[] }>('/admin/plan-settings')
   const [edit, setEdit] = useState<Partial<AdminUser> & { password?: string } | null>(null)
   const [del, setDel] = useState<AdminUser | null>(null)
   const [showPw, setShowPw] = useState(false)
@@ -411,7 +420,9 @@ function UsersTab() {
     if (!edit) return
     try {
       if (edit.planKind === 'paid' && !edit.planUntil) return toast(t('পেইড প্ল্যানের শেষ তারিখ দিন', 'Set the end date of the paid plan'), 'error')
-      const body = { username: edit.username, name: edit.name, role: edit.role, active: edit.active, dailyAiLimit: edit.dailyAiLimit ?? null, password: edit.password || undefined, planKind: edit.planKind, planUntil: edit.planUntil, ...(edit.id && edit.planKind === 'free' ? { freeAi: edit.freeAi ?? null, freeImages: edit.freeImages ?? null, freePapers: edit.freePapers ?? null } : {}) }
+      const body = { username: edit.username, name: edit.name, role: edit.role, active: edit.active, dailyAiLimit: edit.dailyAiLimit ?? null, password: edit.password || undefined, planKind: edit.planKind, planUntil: edit.planUntil, ...(edit.id && edit.planKind === 'free' ? { freeAi: edit.freeAi ?? null, freeImages: edit.freeImages ?? null, freePapers: edit.freePapers ?? null } : {}),
+        ...(edit.id && edit.role !== 'admin' ? { packageId: edit.packageId ?? '', packageUntil: edit.packageUntil ?? null, credits: edit.credits ?? 0 } : {}) }
+      if (edit.id && edit.packageId && !edit.packageUntil) return toast(t('প্যাকেজের শেষ তারিখ দিন', 'Set the end date of the package'), 'error')
       if (edit.id) await api(`/admin/users/${edit.id}`, { method: 'PUT', body })
       else await api('/admin/users', { body })
       // a new account or a new password: offer the login details to pass on to the teacher
@@ -503,6 +514,22 @@ function UsersTab() {
                   ))}
                 </div>
                 <p className="text-xs text-slate-500">{t('খালি = সাইটের ফ্রি লিমিট (সাবস্ক্রিপশন › সেটিং)। সংরক্ষণ করলে শিক্ষকের অনুরোধ মিটে যায়।', 'Empty = the site free limit (Subscriptions › settings). Saving answers the teacher’s request.')}</p>
+              </div>
+            )}
+            {edit.id && edit.role !== 'admin' && (
+              <div className="space-y-2 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+                <p className="text-sm font-medium">{t('প্যাকেজ ও ক্রেডিট', 'Package and credits')}</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <Field label={t('প্যাকেজ', 'Package')}>{(id) => (
+                    <Select id={id} value={edit.packageId ?? ''} onChange={(e) => setEdit({ ...edit, packageId: e.target.value || null })}>
+                      <option value="">{t('কোনোটি নয়', 'None')}</option>
+                      {offers?.packages.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                      {edit.packageId && !offers?.packages.some((p) => p.id === edit.packageId) && <option value={edit.packageId}>{edit.packageName ?? edit.packageId} ({t('বিক্রি বন্ধ', 'off sale')})</option>}
+                    </Select>)}</Field>
+                  {edit.packageId && <Field label={t('শেষ তারিখ', 'Ends on')}>{(id) => <Input id={id} type="date" value={dayInput(edit.packageUntil)} onChange={(e) => setEdit({ ...edit, packageUntil: e.target.value ? new Date(e.target.value + 'T23:59:59').getTime() : null })} />}</Field>}
+                  <Field label={t('ক্রেডিট', 'Credits')}>{(id) => <Input id={id} type="number" min={0} value={edit.credits ?? 0} onChange={(e) => setEdit({ ...edit, credits: Math.max(0, Number(e.target.value) || 0) })} />}</Field>
+                </div>
+                <p className="text-xs text-slate-500">{t('ভুল অনুমোদন ঠিক করতে বা ক্রেডিট ফেরত দিতে এখানে বদলান।', 'Change these to correct a wrong approval or give credits back.')}</p>
               </div>
             )}
             {edit.id && edit.id !== me.id && <Switch checked={!!edit.active} onChange={(v) => setEdit({ ...edit, active: v })} label={t('সক্রিয়', 'Active')} description={t('বন্ধ করলে লগইন করতে পারবেন না', 'When off, the user cannot log in')} />}

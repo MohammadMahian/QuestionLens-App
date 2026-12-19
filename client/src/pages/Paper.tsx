@@ -5,7 +5,7 @@ import { Printer, FileDown, FileType, Save, FolderOpen, Trash2, Plus, ArrowUp, A
 import type { Question } from '../../../shared/types.ts'
 import { usePaper, usePaperView, BN_FONTS, EN_FONTS, DEFAULT_HEADER, DEFAULT_SETTINGS, newPaperId, type ElementStyle, type PaperHeader, type PaperState } from '../store/paper.ts'
 import { useT, useUi, uiNum } from '../store/ui.ts'
-import { api, errorText } from '../lib/api.ts'
+import { api, errorText, ApiError } from '../lib/api.ts'
 import { Badge, Button, Card, Confirm, Empty, Field, IconButton, Input, Modal, Segmented, Select, Switch, Textarea, toast, cx } from '../components/ui.tsx'
 import { MathText } from '../components/MathText.tsx'
 import { Figure } from '../components/Figure.tsx'
@@ -330,6 +330,20 @@ export function PaperPage() {
 }
 
 const fileName = (p: PaperState) => (p.title || p.header.examName || p.header.subject || 'question-paper').replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 60)
+/**
+ * Keeps the open paper in the saved list before another one takes its place.
+ * 'limit': the plan cannot save more papers, so the caller asks before going on without it.
+ */
+export async function keepOpenPaper(): Promise<'kept' | 'limit'> {
+  const cur = usePaper.getState()
+  if (!cur.questions.length) return 'kept'
+  try { await api(`/papers/${cur.id}`, { method: 'PUT', body: snapshot(cur) }) } catch (e) {
+    if (e instanceof ApiError && e.status === 402) return 'limit'
+    throw e
+  }
+  window.dispatchEvent(new Event('ql-paper-saved'))
+  return 'kept'
+}
 export const snapshot = (st: PaperState) => ({ id: st.id, title: st.title || st.header.examName || st.header.subject || 'প্রশ্নপত্র', header: st.header, settings: st.settings, questions: st.questions, texts: st.texts, styles: st.styles })
 
 /** Shrinks the A4 paper to fit a narrow screen; returns the scale and the paper's own size. */
@@ -1075,6 +1089,8 @@ function SavedPanel() {
   const [del, setDel] = useState<string | null>(null)
   const [newConfirm, setNewConfirm] = useState(false)
   const [ren, setRen] = useState<{ id: string; title: string } | null>(null)
+  // the open paper could not be kept (saved-paper limit): this action waits for the teacher's yes
+  const [unsaved, setUnsaved] = useState<null | (() => void)>(null)
   const load = () => api<typeof list>('/papers').then(setList).catch(() => setList([]))
   useEffect(() => { load(); window.addEventListener('ql-paper-saved', load); return () => window.removeEventListener('ql-paper-saved', load) }, [])
   /** The current paper goes to the saved list before another one replaces it, so nothing is lost. */
@@ -1084,17 +1100,28 @@ function SavedPanel() {
     await api(`/papers/${cur.id}`, { method: 'PUT', body: snapshot(cur) })
     window.dispatchEvent(new Event('ql-paper-saved'))
   }
-  const open = async (id: string) => {
+  /** Keeps the open paper, then does `next`; when the limit stops the save, asks before going on without it. */
+  const keepThen = async (next: () => void | Promise<void>) => {
+    try { await keepCurrent() } catch (e) {
+      if (e instanceof ApiError && e.status === 402) return setUnsaved(() => () => void next())
+      return toast(errorText(e, lang), 'error')
+    }
+    await next()
+  }
+  const open = (id: string) => {
     if (id === usePaper.getState().id) return toast(t('এই প্রশ্নপত্রটিই এখন খোলা আছে', 'This paper is already open'), 'info')
+    return keepThen(() => load1(id))
+  }
+  const load1 = async (id: string) => {
     try {
-      await keepCurrent()
       const d = await api<ReturnType<typeof snapshot>>(`/papers/${id}`)
       usePaper.getState().set({ id: d.id ?? id, title: d.title ?? '', header: { ...DEFAULT_HEADER, ...d.header }, settings: { ...DEFAULT_SETTINGS, ...d.settings }, questions: d.questions ?? [], texts: d.texts ?? {}, styles: d.styles ?? {} })
       toast(t('প্রশ্নপত্র খোলা হয়েছে — আগেরটি "সংরক্ষিত" তালিকায় রাখা আছে', 'Paper opened — the previous one is kept in the saved list'))
     } catch (e) { toast(errorText(e, lang), 'error') }
   }
-  const newPaper = async () => {
-    try { await keepCurrent() } catch (e) { return toast(errorText(e, lang), 'error') }
+  const newPaper = () => keepThen(clearEditor)
+  /** An empty paper; the institution details stay. Nothing is saved. */
+  const clearEditor = () => {
     const h = usePaper.getState().header
     usePaper.getState().set({ id: newPaperId(), title: '', header: { ...DEFAULT_HEADER, institution: h.institution, address: h.address, logo: h.logo }, questions: [], texts: {}, styles: {} })
   }
@@ -1117,12 +1144,17 @@ function SavedPanel() {
       <Confirm open={!!del} onClose={() => setDel(null)} danger onConfirm={async () => {
         try {
           await api(`/papers/${del}`, { method: 'DELETE' })
-          if (del === usePaper.getState().id) newPaper() // the open paper was deleted: clear the editor too
+          // the open paper was deleted: clear the editor without saving it again (that would bring it back)
+          if (del === usePaper.getState().id) clearEditor()
           toast(t('প্রশ্নপত্র মুছে ফেলা হয়েছে', 'Paper deleted'))
         } catch (e) { toast(errorText(e, lang), 'error') }
         load()
       }}
         title={t('প্রশ্নপত্র মুছবেন?', 'Delete paper?')} text={t('সংরক্ষিত প্রশ্নপত্রটি স্থায়ীভাবে মুছে যাবে, ফেরত আনা যাবে না। এটি খোলা থাকলে সম্পাদকও খালি হবে।', 'The saved paper is deleted permanently and cannot be restored. If it is open, the editor is cleared too.')} confirmLabel={t('মুছুন', 'Delete')} cancelLabel={t('বাতিল', 'Cancel')} />
+      <Confirm open={!!unsaved} onClose={() => setUnsaved(null)} danger onConfirm={() => { const f = unsaved; setUnsaved(null); f?.() }}
+        title={t('বর্তমান প্রশ্নপত্রটি সংরক্ষণ হবে না', 'The open paper will not be saved')}
+        text={t('আপনার প্ল্যানে আর প্রশ্নপত্র সংরক্ষণ করা যায় না। এগোলে খোলা প্রশ্নপত্রটি হারিয়ে যাবে। চাইলে আগে Word/PDF নামিয়ে রাখুন, অথবা পুরনো একটি মুছুন।', 'Your plan cannot save more papers. If you go on, the open paper is lost. Download it as Word/PDF first, or delete an old one.')}
+        confirmLabel={t('না রেখেই এগোন', 'Go on without it')} cancelLabel={t('বাতিল', 'Cancel')} />
       <RenameModal id={ren?.id ?? null} title={ren?.title ?? ''} onClose={(ch) => { setRen(null); if (ch) load() }} />
       <Confirm open={newConfirm} onClose={() => setNewConfirm(false)} onConfirm={newPaper}
         title={t('নতুন প্রশ্নপত্র শুরু করবেন?', 'Start a new paper?')} text={t('বর্তমান প্রশ্নপত্রটি "সংরক্ষিত" তালিকায় রাখা হবে। প্রতিষ্ঠানের তথ্য নতুনটিতেও থাকবে।', 'The current paper is kept in the saved list. Institution details carry over.')} confirmLabel={t('নতুন শুরু', 'Start new')} cancelLabel={t('বাতিল', 'Cancel')} />

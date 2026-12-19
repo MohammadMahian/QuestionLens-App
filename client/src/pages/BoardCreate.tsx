@@ -7,14 +7,14 @@ import { Plus, Trash2, Wand2, Square, FileText, Layers, Info } from 'lucide-reac
 import { Q_TYPES, type Question, type QType } from '../../../shared/types.ts'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { useAuth } from '../store/auth.ts'
-import { Button, Card, Empty, Field, IconButton, Input, Select, Textarea, toast, cx } from '../components/ui.tsx'
+import { Button, Card, Confirm, Empty, Field, IconButton, Input, Select, Textarea, toast, cx } from '../components/ui.tsx'
 import { QuestionList, saveToBank } from '../components/QuestionList.tsx'
 import { usePaper, newPaperId, DEFAULT_SETTINGS } from '../store/paper.ts'
-import { snapshot } from './Paper.tsx'
+import { keepOpenPaper } from './Paper.tsx'
 import { go } from '../App.tsx'
 import { typeLabel } from '../lib/labels.ts'
 import { runAi, aiToQuestions, pool, PARALLEL, useProviders } from '../lib/ai.ts'
-import { api, errorText } from '../lib/api.ts'
+import { errorText } from '../lib/api.ts'
 import { AiProgressCard, useAiProgress } from '../components/AiProgress.tsx'
 import { uid, bnNum } from '../lib/util.ts'
 import { PATTERNS, CHUNK, chunks, patternMarks, type PatternRow } from '../lib/boardPatterns.ts'
@@ -43,6 +43,7 @@ export function BoardCreate() {
   const providers = useProviders()
   const [busy, setBusy] = useState(false)
   const [placing, setPlacing] = useState(false)
+  const [limitAsk, setLimitAsk] = useState(false)
   const [prog, pc] = useAiProgress()
   const abort = useRef<AbortController | null>(null)
   const total = s.rows.reduce((n, r) => n + r.given, 0)
@@ -114,14 +115,16 @@ export function BoardCreate() {
   }
 
   /** A new paper with the right "answer any N", full marks and time; the open paper is kept in the saved list. */
-  const place = async () => {
+  const place = async (dropOpen = false) => {
     const valid = s.results.filter((q) => q.stem.trim() || q.items.some((i) => i.text.trim()))
     if (!valid.length) return
     setPlacing(true)
     try {
-      await saveToBank(valid)
+      // the open paper goes to the saved list; if the plan cannot save it, ask first
+      if (!dropOpen && (await keepOpenPaper()) === 'limit') return setLimitAsk(true)
+      // these were saved to the bank when they were made; this save is not the teacher's review, so nothing is learned
+      await saveToBank(valid, { auto: true })
       const cur = usePaper.getState()
-      if (cur.questions.length) await api(`/papers/${cur.id}`, { method: 'PUT', body: snapshot(cur) })
       const have = new Set(valid.map((q) => q.type))
       const answerAny: Record<string, number> = {}
       for (const r of s.rows) if (have.has(r.type) && r.answer > 0 && r.answer < r.given) answerAny[r.type] = r.answer
@@ -203,10 +206,14 @@ export function BoardCreate() {
                 <p className="font-semibold">{t('প্রশ্নপত্রে বসান', 'Put it on a paper')}</p>
                 <p className="text-sm text-slate-600 dark:text-slate-300">{t(`${uiNum(s.results.length)}টি প্রশ্ন দিয়ে নতুন প্রশ্নপত্র হবে — পূর্ণমান ${uiNum(marks)}, সময় ${s.time}, "যেকোনো N টির উত্তর" বসানো থাকবে।`, `A new paper with ${s.results.length} questions — full marks ${marks}, time ${s.time}, with "answer any N" set.`)}</p>
               </div>
-              <Button variant="primary" className="!h-11 px-5 text-base" icon={<FileText className="size-5" />} loading={placing} disabled={busy} onClick={place}>{t('প্রশ্নপত্র বানান', 'Make paper')}</Button>
+              <Button variant="primary" className="!h-11 px-5 text-base" icon={<FileText className="size-5" />} loading={placing} disabled={busy} onClick={() => place()}>{t('প্রশ্নপত্র বানান', 'Make paper')}</Button>
             </div>
             <div className="flex justify-end"><Button size="sm" variant="ghost" icon={<Trash2 className="size-4" />} onClick={() => s.set({ results: [] })}>{t('তালিকা খালি করুন', 'Clear list')}</Button></div>
             <QuestionList questions={s.results} onChange={(qs) => s.set({ results: qs })} />
+            <Confirm open={limitAsk} onClose={() => setLimitAsk(false)} danger onConfirm={() => { setLimitAsk(false); place(true) }}
+              title={t('খোলা প্রশ্নপত্রটি সংরক্ষণ হবে না', 'The open paper will not be saved')}
+              text={t('আপনার প্ল্যানে আর প্রশ্নপত্র সংরক্ষণ করা যায় না। এগোলে এখন খোলা প্রশ্নপত্রটি হারিয়ে যাবে। চাইলে আগে সেটি Word/PDF নামিয়ে রাখুন, অথবা পুরনো একটি মুছুন।', 'Your plan cannot save more papers. If you go on, the paper open now is lost. Download it first, or delete an old one.')}
+              confirmLabel={t('না রেখেই বানান', 'Make it anyway')} cancelLabel={t('বাতিল', 'Cancel')} />
           </>
         )}
       </div>
