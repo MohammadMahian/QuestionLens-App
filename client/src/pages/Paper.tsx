@@ -467,61 +467,118 @@ function PaperDoc({ p, updateQ, setText }: { p: PaperState; updateQ: (id: string
 }
 
 /** A bubble answer sheet for the MCQs: name, roll and set bubbles, then one row of ক–ঘ per question. */
+/**
+ * MCQ answer sheet laid out like the education boards' OMR sheet: title band, roll / registration /
+ * subject code / set code bubble grids, the right and wrong ways to fill, answer grid in blocks of
+ * ten, signature boxes and corner marks. Ink is red like the board's sheet, or black for photocopies.
+ */
 function OmrSheet({ p }: { p: PaperState }) {
   const h = p.header, s = p.settings
   const nMcq = p.questions.filter((q) => q.type === 'mcq').length
   const n = (x: number) => numerals(x, s.numerals)
-  const perCol = 25
-  const cols = Array.from({ length: Math.ceil(nMcq / perCol) }, (_, c) => Array.from({ length: Math.min(perCol, nMcq - c * perCol) }, (_, i) => c * perCol + i + 1))
-  const B = ({ ch }: { ch: string }) => <span className="inline-grid size-[1.45em] place-items-center rounded-full border border-black text-[0.78em] leading-none"><Txt>{ch}</Txt></span>
+  const ink = s.omrColor === 'black' ? '#000' : '#c8102e'
   const digits = Array.from({ length: 10 }, (_, d) => n(d))
-  return (
-    <div className="paper mx-auto shadow-md" onClick={(e) => e.stopPropagation()}>
-      <div className="text-center">
-        {h.institution && <div className="text-[1.15em] font-bold"><Txt>{h.institution}</Txt></div>}
-        {h.examName && <div className="font-semibold"><Txt>{h.examName}</Txt></div>}
-        <div className="font-bold"><Txt>বহুনির্বাচনি অভীক্ষার উত্তরপত্র</Txt></div>
-      </div>
-      <div className="mt-3 grid grid-cols-[1fr_auto] gap-x-6 gap-y-2">
-        <div className="space-y-3">
-          {['শিক্ষার্থীর নাম', 'শ্রেণি', 'বিষয়'].map((l, i) => (
-            <div key={l} className="flex items-end gap-2"><Txt>{l + ':'}</Txt><span className="flex-1 border-b border-dotted border-black text-center"><Txt>{i === 1 ? h.className : i === 2 ? h.subject : ''}</Txt></span></div>
-          ))}
-          <div>
-            <div className="mb-1 font-semibold"><Txt>সেট কোড</Txt></div>
-            <div className="flex gap-3">{['ক', 'খ', 'গ', 'ঘ'].map((c) => <B key={c} ch={c} />)}</div>
-          </div>
-        </div>
-        <div>
-          <div className="mb-1 text-center font-semibold"><Txt>রোল নম্বর</Txt></div>
-          <div className="flex gap-1">
-            {Array.from({ length: 6 }, (_, c) => (
-              <div key={c} className="flex flex-col items-center gap-[3px]">
-                <span className="mb-0.5 h-[1.5em] w-[1.6em] border border-black" />
-                {digits.map((d) => <B key={d} ch={d} />)}
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-      <hr className="my-3 border-0 border-t-[1.5px] border-black" />
-      <div className="mb-2 text-[0.85em]"><Txt>নির্দেশনা: বল পয়েন্ট কলম দিয়ে সঠিক উত্তরের বৃত্তটি সম্পূর্ণ ভরাট করো। একবার ভরাট করা উত্তর বদলানো যাবে না।</Txt></div>
-      <div className="flex justify-between gap-4">
-        {cols.map((col, ci) => (
-          <div key={ci} className="flex-1 space-y-[5px] border-l border-black pl-3 first:border-l-0 first:pl-0">
-            {col.map((no) => (
-              <div key={no} className="flex items-center gap-2.5">
-                <span className="w-[2em] text-right font-semibold"><Txt>{n(no)}</Txt></span>
-                {['ক', 'খ', 'গ', 'ঘ'].map((c) => <B key={c} ch={c} />)}
-              </div>
-            ))}
+  const B = ({ ch, fill }: { ch: string; fill?: boolean }) => (
+    <span className="inline-grid size-[1.42em] place-items-center rounded-full border text-[0.74em] leading-none" style={{ borderColor: ink, color: fill ? '#fff' : ink, background: fill ? '#000' : undefined }}><Txt>{ch}</Txt></span>
+  )
+  const Box = ({ title, children, className }: { title: string; children: React.ReactNode; className?: string }) => (
+    <div className={cx('border-[1.5px]', className)} style={{ borderColor: ink }}>
+      <div className="px-1 py-0.5 text-center text-[0.8em] font-bold text-white" style={{ background: ink }}><Txt>{title}</Txt></div>
+      <div className="p-1.5">{children}</div>
+    </div>
+  )
+  /** columns of write-in box + 0–9 bubbles; `given` pre-fills the write-in boxes */
+  const DigitGrid = ({ count, given = '' }: { count: number; given?: string }) => {
+    const g = given.replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d))).replace(/\D/g, '').slice(0, count)
+    return (
+      <div className="flex justify-center gap-[3px]">
+        {Array.from({ length: count }, (_, c) => (
+          <div key={c} className="flex flex-col items-center gap-[2px]">
+            <span className="mb-0.5 grid h-[1.55em] w-[1.55em] place-items-center border text-[0.85em] font-bold" style={{ borderColor: ink }}><Txt>{g[c] ? n(Number(g[c])) : ''}</Txt></span>
+            {digits.map((d) => <B key={d} ch={d} />)}
           </div>
         ))}
-        {cols.length < 4 && Array.from({ length: 4 - cols.length }, (_, i) => <div key={'e' + i} className="flex-1" />)}
       </div>
-      <div className="mt-8 flex justify-between text-[0.85em]">
-        <span className="border-t border-black px-4 pt-0.5"><Txt>পরীক্ষার্থীর স্বাক্ষর</Txt></span>
-        <span className="border-t border-black px-4 pt-0.5"><Txt>কক্ষ পরিদর্শকের স্বাক্ষর</Txt></span>
+    )
+  }
+  const blocks = Array.from({ length: Math.ceil(nMcq / 10) }, (_, b) => Array.from({ length: Math.min(10, nMcq - b * 10) }, (_, i) => b * 10 + i + 1))
+  const corner = 'absolute size-[5mm] bg-black'
+  const info = [['শ্রেণি', h.className], ['বিষয়', h.subject], ['সময়', h.time], ['পূর্ণমান', h.fullMarks]].filter(([, v]) => v)
+  return (
+    <div className="paper relative mx-auto shadow-md" onClick={(e) => e.stopPropagation()}>
+      <span className={cx(corner, 'left-[6mm] top-[6mm]')} /><span className={cx(corner, 'right-[6mm] top-[6mm]')} />
+      <span className={cx(corner, 'bottom-[6mm] left-[6mm]')} /><span className={cx(corner, 'bottom-[6mm] right-[6mm]')} />
+
+      <div className="grid grid-cols-[auto_1fr_auto] items-center gap-3">
+        <div className="w-[18mm]">{h.logo && <img src={h.logo} alt="" className="max-h-[18mm] max-w-[18mm] object-contain" />}</div>
+        <div className="text-center">
+          {h.institution && <div className="text-[1.25em] font-bold leading-tight"><Txt>{h.institution}</Txt></div>}
+          {h.address && <div className="text-[0.85em]"><Txt>{h.address}</Txt></div>}
+          {h.examName && <div className="font-semibold"><Txt>{h.examName}</Txt></div>}
+          <div className="mt-1 inline-block rounded-full px-4 py-0.5 font-bold text-white" style={{ background: ink }}><Txt>বহুনির্বাচনি অভীক্ষার উত্তরপত্র</Txt></div>
+        </div>
+        <div className="w-[18mm]" />
+      </div>
+      {info.length > 0 && (
+        <div className="mt-2 flex flex-wrap justify-center gap-x-6 text-[0.9em]">
+          {info.map(([l, v]) => <span key={l}><Txt>{l + ': ' + v}</Txt></span>)}
+        </div>
+      )}
+
+      <div className="mt-2 flex items-end gap-2 text-[0.92em]"><Txt>পরীক্ষার্থীর নাম:</Txt><span className="flex-1 border-b border-dotted border-black" /></div>
+
+      <div className="mt-3 flex items-start justify-between gap-2">
+        <Box title="রোল নম্বর"><DigitGrid count={6} /></Box>
+        <Box title="রেজিস্ট্রেশন নম্বর"><DigitGrid count={10} /></Box>
+        <Box title="বিষয় কোড"><DigitGrid count={3} given={h.subjectCode} /></Box>
+        <div className="flex flex-col gap-2">
+          <Box title="সেট কোড" className="min-w-[17mm]">
+            <div className="flex flex-col items-center gap-[3px]">
+              <span className="mb-0.5 grid h-[1.55em] w-[1.55em] place-items-center border text-[0.85em] font-bold" style={{ borderColor: ink }}><Txt>{h.setCode}</Txt></span>
+              {['ক', 'খ', 'গ', 'ঘ'].map((c) => <B key={c} ch={c} />)}
+            </div>
+          </Box>
+        </div>
+      </div>
+
+      <div className="mt-2 grid grid-cols-[1fr_auto] gap-2 text-[0.8em]">
+        <div className="border-[1.5px] p-1.5" style={{ borderColor: ink }}>
+          <div className="font-bold" style={{ color: ink }}><Txt>নির্দেশনা</Txt></div>
+          <Txt>১. শুধু কালো বল পয়েন্ট কলম ব্যবহার করবে। ২. সঠিক উত্তরের বৃত্তটি সম্পূর্ণ ভরাট করবে। ৩. উত্তরপত্র ভাঁজ করবে না, এতে কোনো দাগ দেবে না। ৪. একবার ভরাট করা উত্তর বদলানো যাবে না।</Txt>
+        </div>
+        <div className="border-[1.5px] p-1.5" style={{ borderColor: ink }}>
+          <div className="mb-1 font-bold" style={{ color: ink }}><Txt>বৃত্ত ভরাটের নিয়ম</Txt></div>
+          <div className="flex items-center gap-1.5"><Txt>সঠিক:</Txt><B ch="ক" /><B ch="" fill /><B ch="গ" /><B ch="ঘ" /></div>
+          <div className="mt-1 flex items-center gap-1.5"><Txt>ভুল:</Txt>
+            {['✓', '✗', '•'].map((m) => <span key={m} className="inline-grid size-[1.42em] place-items-center rounded-full border text-[0.85em] font-bold leading-none" style={{ borderColor: ink }}>{m}</span>)}
+            <span className="inline-block size-[1.42em] rounded-full border" style={{ borderColor: ink, background: 'linear-gradient(90deg,#000 50%,transparent 50%)' }} />
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-3 border-[1.5px] p-2" style={{ borderColor: ink }}>
+        <div className="mb-1.5 text-center text-[0.85em] font-bold" style={{ color: ink }}><Txt>উত্তর</Txt></div>
+        <div className="flex flex-wrap justify-around gap-y-3">
+          {blocks.map((col, ci) => (
+            <div key={ci} className="space-y-[4px]">
+              {col.map((no) => (
+                <div key={no} className={cx('flex items-center gap-1.5', no % 5 === 0 && no % 10 !== 0 && 'mb-[7px]')}>
+                  <span className="w-[1.7em] text-right text-[0.9em] font-semibold"><Txt>{n(no)}</Txt></span>
+                  {['ক', 'খ', 'গ', 'ঘ'].map((c) => <B key={c} ch={c} />)}
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="mt-4 grid grid-cols-2 gap-4 text-[0.82em]">
+        {['পরীক্ষার্থীর স্বাক্ষর', 'কক্ষ পরিদর্শকের স্বাক্ষর ও তারিখ'].map((l) => (
+          <div key={l} className="border-[1.5px]" style={{ borderColor: ink }}>
+            <div className="h-[11mm]" />
+            <div className="border-t px-1 text-center" style={{ borderColor: ink }}><Txt>{l}</Txt></div>
+          </div>
+        ))}
       </div>
     </div>
   )
@@ -882,6 +939,7 @@ function SettingsForm() {
   const s = usePaper((x) => x.settings)
   const set = usePaper((x) => x.setSettings)
   const styles = usePaper((x) => x.styles)
+  const hasMcq = usePaper((x) => x.questions.some((q) => q.type === 'mcq'))
   const [confirm, setConfirm] = useState(false)
   return (
     <div className="space-y-4">
@@ -909,6 +967,12 @@ function SettingsForm() {
         <p className="text-sm font-medium">{t('বহুনির্বাচনি কলাম', 'MCQ columns')}</p>
         <Segmented size="sm" label={t('বহুনির্বাচনি কলাম', 'MCQ columns')} value={String(s.mcqColumns) as '1' | '2'} onChange={(v) => set({ mcqColumns: Number(v) as 1 | 2 })} options={[{ value: '1', label: t('এক কলাম', 'One') }, { value: '2', label: t('দুই কলাম', 'Two') }]} />
       </div>
+      {hasMcq && (
+        <div className="space-y-1.5">
+          <p className="text-sm font-medium">{t('OMR উত্তরপত্রের রঙ', 'OMR sheet ink')}</p>
+          <Segmented size="sm" label={t('OMR উত্তরপত্রের রঙ', 'OMR sheet ink')} value={s.omrColor ?? 'red'} onChange={(v) => set({ omrColor: v })} options={[{ value: 'red', label: t('বোর্ডের মতো লাল', 'Red like the board') }, { value: 'black', label: t('কালো (ফটোকপির জন্য)', 'Black (for photocopies)') }]} />
+        </div>
+      )}
       <Switch checked={s.groupByType} onChange={(v) => set({ groupByType: v })} label={t('ধরন অনুযায়ী ভাগ', 'Group by type')} description={t('বহুনির্বাচনি, সৃজনশীল… আলাদা অংশে', 'MCQ, CQ… in separate parts')} />
       <AnswerAnyFields />
       <Switch checked={s.showMarks} onChange={(v) => set({ showMarks: v })} label={t('নম্বর দেখান', 'Show marks')} />

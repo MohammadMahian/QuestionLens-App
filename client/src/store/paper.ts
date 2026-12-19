@@ -38,6 +38,8 @@ export interface PaperSettings {
   mixed: boolean | null
   /** "answer any N" per section key (e.g. cq: 5 of 8); missing or 0 = answer all */
   answerAny: Record<string, number>
+  /** OMR sheet ink: red like the board's sheet (default) or black for photocopies */
+  omrColor?: 'red' | 'black'
 }
 
 /** Per-element overrides made in the editor: text, font, size, bold… keyed by element id. */

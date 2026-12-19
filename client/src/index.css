@@ -59,6 +59,9 @@ body { @apply bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text
   background: #fff;
   color: #000;
   line-height: 1.45;
+  /* keep coloured bands, highlights and the OMR ink in print and PDF */
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
 }
 .paper .bn { font-family: var(--bnf, var(--bn)); }
 .paper .en { font-family: var(--enf, var(--en)); font-size: 0.92em; }

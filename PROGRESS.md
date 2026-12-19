@@ -65,7 +65,8 @@
 Remaining (tick when done and tested):
 - [x] Email check on sign-up (6-digit code by email; AI blocked until checked, login allowed); "password changed" email; admin's own email check. Needs Gmail set in admin.
   - Done: 6-digit code (15 min, 5 tries, 1/min), code also sent on sign-up and email change; AI blocked (403) for unconfirmed teachers only while Gmail is set; banner on Create, Account, admin dashboard; "password changed" email on change/reset; old accounts count as confirmed. Tested on a throwaway DB; real Gmail sending NOT tried yet (no Gmail set).
-- [ ] OMR in the board (SSC/Dakhil) style: roll, registration, subject code, set code bubbles, signatures; paper header (institution, exam, class, subject) on top.
+- [x] OMR in the board (SSC/Dakhil) style: roll, registration, subject code, set code bubbles, signatures; paper header (institution, exam, class, subject) on top.
+  - Done: red (board) or black ink setting; logo, institution, address, exam, class, subject, time, full marks on top; roll 6, registration 10, subject code 3 (pre-filled from header), set code (pre-filled); fill rules; answers in blocks of 10; signature boxes; corner marks. print-color-adjust added so colours print. PDF made OK (200 KB) but its colours not checked by eye.
 - [ ] Text colour / bold / highlight on any selected words (paper, slides, assignment), kept in Word/PDF.
 - [ ] Slides/assignment like Canva: 6–8 themes, AI picks a layout per slide (title, two columns, table, steps, compare); questions before making (count, class, language, short/detailed, cover info, tables/charts).
 Done in an earlier round already: paper toolbar wraps on phones; forgot-password link by email (not yet tried with a real Gmail).
