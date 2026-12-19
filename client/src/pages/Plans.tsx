@@ -1,7 +1,7 @@
 // Subscription page (from the main menu): one price table (free, limit packages, unlimited) with a
 // plan-length switch, then credits, then the teacher's own plan and usage.
 import { useEffect, useState } from 'react'
-import { Check } from 'lucide-react'
+import { Check, Minus } from 'lucide-react'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { api } from '../lib/api.ts'
 import { Button, Spinner, cx } from '../components/ui.tsx'
@@ -62,6 +62,20 @@ export function PlansPage() {
     { label: t('AI ব্যবহার, দিনে', 'AI uses a day'), value: (x) => x.ai, unit: (n) => t(`${uiNum(n)} বার`, `${n}`) },
     { label: t('ছবি থেকে প্রশ্ন, দিনে', 'Pictures a day'), value: (x) => x.images, unit: (n) => t(`${uiNum(n)}টি`, `${n}`) },
     { label: t('প্রশ্নপত্র সংরক্ষণ', 'Saved papers'), value: (x) => x.papers, unit: (n) => t(`${uiNum(n)}টি`, `${n}`) },
+  ]
+
+  // the full service list; every plan has all of it today (`in` is there for a feature a plan may leave out later)
+  const all = () => true
+  const services: { name: string; detail?: string; in: (x: Tier) => boolean }[] = [
+    { name: t('AI দিয়ে প্রশ্ন তৈরি', 'AI question writing'), detail: t('বহুনির্বাচনি, সৃজনশীল, সংক্ষিপ্ত ও অন্যান্য, সহজ/মধ্যম/কঠিন', 'MCQ, creative, short and more, easy/medium/hard'), in: all },
+    { name: t('বোর্ড প্যাটার্নে পূর্ণ প্রশ্নপত্র', 'Full board-pattern paper'), in: all },
+    { name: t('ছবি বা বইয়ের পাতা থেকে প্রশ্ন', 'Questions from photos or book pages'), in: all },
+    { name: t('স্লাইড / প্রেজেন্টেশন', 'Slides / presentation'), detail: t('PowerPoint হিসেবে নামানো যায়', 'Download as PowerPoint'), in: all },
+    { name: t('অ্যাসাইনমেন্ট', 'Assignment'), detail: t('Word ও PDF', 'Word and PDF'), in: all },
+    { name: t('প্রশ্ন ব্যাংক', 'Question bank'), detail: t('নিজের ও অন্য শিক্ষকদের শেয়ার করা প্রশ্ন', 'Your own and other teachers’ shared questions'), in: all },
+    { name: t('প্রশ্নপত্র সাজানো ও একাধিক সেট', 'Paper layout and multiple sets'), in: all },
+    { name: t('OMR শিট', 'OMR sheet'), in: all },
+    { name: t('Word ও PDF ডাউনলোড', 'Word and PDF download'), in: all },
   ]
 
   const priceBlock = (x: Tier) => {
@@ -133,11 +147,47 @@ export function PlansPage() {
                   <dd className={cx('font-medium tabular-nums', v === null && 'text-brand-700 dark:text-brand-300')}>{v === null ? t('সীমাহীন', 'Unlimited') : r.unit(v)}</dd>
                 </div>
               })}
-              <div className="flex items-start gap-2 pt-1 text-slate-600 dark:text-slate-400"><Check className="mt-0.5 size-4 shrink-0 text-slate-400" />{t('প্রশ্ন ব্যাংক, OMR, Word ও PDF', 'Question bank, OMR, Word & PDF')}</div>
+              <a href="#all-features" onClick={(e) => { e.preventDefault(); document.getElementById('all-features')?.scrollIntoView({ behavior: 'smooth' }) }}
+                className="flex items-start gap-2 pt-1 text-slate-600 hover:text-brand-600 dark:text-slate-400"><Check className="mt-0.5 size-4 shrink-0 text-emerald-600" />{t('সব সুবিধা চালু — তালিকা নিচে', 'Every feature included — list below')}</a>
             </dl>
           </section>
         ))}
       </div>
+
+      {/* every service, plan by plan: all plans get every feature, only the daily amounts differ */}
+      <section id="all-features" className="scroll-mt-20 space-y-3">
+        <div className="text-center">
+          <h2 className="text-xl font-semibold">{t('কোন প্ল্যানে কী পাবেন', 'What each plan includes')}</h2>
+          <p className="mt-1 text-sm text-slate-500">{t('সব প্ল্যানেই সব সুবিধা আছে। তফাত শুধু দিনে কতবার ব্যবহার করা যায়।', 'Every plan has every feature. Only the daily amounts differ.')}</p>
+        </div>
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+          <table className="w-full table-fixed text-xs sm:text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800">
+                <th scope="col" className="w-[36%] px-3 py-3 text-left font-medium text-slate-500 sm:w-[40%] sm:px-4">{t('সুবিধা', 'Feature')}</th>
+                {tiers.map((x) => <th key={x.id} scope="col" className={cx('px-1 py-3 text-center font-semibold sm:px-3', x.featured && 'text-brand-700 dark:text-brand-300')}>{x.name}</th>)}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {rows.map((r) => (
+                <tr key={r.label}>
+                  <th scope="row" className="px-3 py-2.5 text-left font-normal sm:px-4">{r.label}</th>
+                  {tiers.map((x) => { const v = r.value(x); return <td key={x.id} className={cx('px-1 py-2.5 text-center tabular-nums sm:px-3', v === null ? 'font-medium text-brand-700 dark:text-brand-300' : 'font-medium')}>{v === null ? t('সীমাহীন', 'Unlimited') : r.unit(v)}</td> })}
+                </tr>
+              ))}
+              {services.map((sv) => (
+                <tr key={sv.name}>
+                  <th scope="row" className="px-3 py-2.5 text-left font-normal sm:px-4">{sv.name}{sv.detail && <span className="block text-[11px] text-slate-500 sm:text-xs">{sv.detail}</span>}</th>
+                  {tiers.map((x) => <td key={x.id} className="px-1 py-2.5 text-center sm:px-3">{sv.in(x)
+                    ? <Check className="mx-auto size-4 text-emerald-600" aria-label={t('আছে', 'Included')} />
+                    : <Minus className="mx-auto size-4 text-slate-300" aria-label={t('নেই', 'Not included')} />}</td>)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="text-center text-xs text-slate-500">{t('প্রশ্ন, বোর্ড প্যাটার্ন, স্লাইড আর অ্যাসাইনমেন্ট — প্রতিবার বানানো ১ বার AI ব্যবহার হিসেবে গোনা হয়।', 'Questions, board pattern, slides and assignments each count as 1 AI use.')}</p>
+      </section>
 
       <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 text-sm text-slate-500">
         <span>{t('পেমেন্ট করুন', 'Pay with')}</span>
