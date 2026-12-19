@@ -6,7 +6,7 @@ import { useT, useUi, uiNum } from '../store/ui.ts'
 import { api, errorText } from '../lib/api.ts'
 import { Badge, Button, Card, Field, Input, Modal, Segmented, Switch, toast, cx } from '../components/ui.tsx'
 
-interface PlanInfo {
+export interface PlanInfo {
   plan: 'free' | 'paid' | 'unlimited'; planKind: string; until: number | null
   limits: { aiPerDay: number; imagesPerDay: number; papers: number }
   used: { ai: number; images: number; papers: number }
@@ -115,7 +115,8 @@ function ProfileCard() {
   )
 }
 
-function PlanCard({ plan, reload }: { plan: PlanInfo; reload: () => void }) {
+/** `noBuy`: the subscription page has its own buy button above, so it hides this one */
+export function PlanCard({ plan, reload, noBuy = false }: { plan: PlanInfo; reload: () => void; noBuy?: boolean }) {
   const t = useT()
   const lang = useUi((s) => s.lang)
   const [buy, setBuy] = useState(false)
@@ -137,7 +138,7 @@ function PlanCard({ plan, reload }: { plan: PlanInfo; reload: () => void }) {
           {plan.plan === 'unlimited' && <Badge color="green">{t('আনলিমিটেড', 'Unlimited')}</Badge>}
           {plan.plan === 'paid' && plan.until && <span className="text-sm text-slate-500">{t(`মেয়াদ ${date(plan.until, lang)} পর্যন্ত`, `Valid until ${date(plan.until, lang)}`)}</span>}
           {plan.plan === 'free' && plan.planKind === 'paid' && plan.until && <span className="text-sm text-red-600">{t(`সাবস্ক্রিপশনের মেয়াদ ${date(plan.until, lang)} এ শেষ হয়েছে`, `Subscription ended on ${date(plan.until, lang)}`)}</span>}
-          {plan.plan !== 'unlimited' && !pending && <Button size="sm" variant="primary" className="ml-auto" icon={<Crown className="size-4" />} onClick={() => setBuy(true)}>{plan.plan === 'paid' ? t('মেয়াদ বাড়ান', 'Extend') : t('আনলিমিটেড নিন', 'Go unlimited')}</Button>}
+          {plan.plan !== 'unlimited' && !pending && !noBuy && <Button size="sm" variant="primary" className="ml-auto" icon={<Crown className="size-4" />} onClick={() => setBuy(true)}>{plan.plan === 'paid' ? t('মেয়াদ বাড়ান', 'Extend') : t('আনলিমিটেড নিন', 'Go unlimited')}</Button>}
         </div>
         {plan.plan === 'free' && (
           <div className="space-y-3">
@@ -196,7 +197,7 @@ function LimitRequest({ sent, onSent }: { sent: PlanInfo['limitRequest']; onSent
   )
 }
 
-function BuyModal({ open, onClose, plan, onDone }: { open: boolean; onClose: () => void; plan: PlanInfo; onDone: () => void }) {
+export function BuyModal({ open, onClose, plan, onDone }: { open: boolean; onClose: () => void; plan: PlanInfo; onDone: () => void }) {
   const t = useT()
   const lang = useUi((s) => s.lang)
   const methods = (['bkash', 'nagad'] as const).filter((m) => plan.payment[m])
