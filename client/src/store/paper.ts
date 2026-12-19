@@ -2,6 +2,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { Question } from '../../../shared/types.ts'
+import { liftSvg } from '../lib/figure.ts'
 
 export const BN_FONTS = ['SutonnyMJ', 'Kalpurush', 'SolaimanLipi', 'Nikosh', 'Noto Serif Bengali', 'Hind Siliguri'] as const
 export const EN_FONTS = ['Times New Roman', 'Arial', 'Calibri', 'Cambria', 'Georgia', 'Garamond'] as const
@@ -88,10 +89,18 @@ export const usePaper = create<PaperState>()(persist((set) => ({
   questions: [],
   texts: {},
   styles: {},
-  set: (patch) => set(patch),
+  // questions from any source (AI, bank, a saved paper) never show drawing code as text
+  set: (patch) => set(patch.questions ? { ...patch, questions: patch.questions.map(liftSvg) } : patch),
   setHeader: (patch) => set((s) => ({ header: { ...s.header, ...patch } })),
   setSettings: (patch) => set((s) => ({ settings: { ...s.settings, ...patch } })),
-}), { name: 'questionlens-paper', version: 1 }))
+}), {
+  name: 'questionlens-paper', version: 1,
+  // a paper kept in the browser from before this fix gets the same clean-up when it opens
+  merge: (saved, current) => {
+    const s = (saved ?? {}) as Partial<PaperState>
+    return { ...current, ...s, ...(s.questions ? { questions: s.questions.map(liftSvg) } : {}) }
+  },
+}))
 
 /** Adds the questions that are not on the paper yet; returns how many were added. */
 export function addToPaper(qs: Question[]): number {

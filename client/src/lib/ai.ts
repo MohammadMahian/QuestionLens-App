@@ -4,7 +4,7 @@ import { DEFAULT_MARKS, type AiResult, type AiTask, type GenerateRequest, type I
 import { useEffect, useState } from 'react'
 import { api, ApiError, BASE } from './api.ts'
 import { uid } from './util.ts'
-import { cleanSvg } from './figure.ts'
+import { cleanSvg, liftSvg } from './figure.ts'
 
 export interface AiProviderOption { id: number; name: string; kind: string; model: string; vision: boolean; isDefault: boolean }
 
@@ -87,6 +87,7 @@ export function aiToQuestions(r: AiResult, meta: Partial<Question['meta']> = {},
     }
     out.push(q)
   }
+  for (let i = 0; i < out.length; i++) out[i] = liftSvg(out[i])
   if (opts.markAi) for (const q of out) q.aiOriginal = JSON.stringify(q)
   return out
 }

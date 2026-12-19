@@ -33,3 +33,12 @@ describe('aiToQuestions', () => {
     expect(q.answer).toBe(q.items[1].id)
   })
 })
+
+describe('SVG written inside question text', () => {
+  it('is taken out of the question and its choices', () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 220"><line x1="50" y1="150" x2="200" y2="150" stroke="black"/></svg>'
+    const [q] = aiToQuestions({ questions: [{ type: 'mcq', stem: `চিত্রে ABC ত্রিভুজ। BC এর দৈর্ঘ্য কত? ${svg}`, options: ['5', `12 &lt;svg viewBox="0 0 1 1"&gt;&lt;/svg&gt;`], answer_index: 0, figure: '' }] } as never)
+    expect(q.stem).toBe('চিত্রে ABC ত্রিভুজ। BC এর দৈর্ঘ্য কত?')
+    expect(q.items[1].text).toBe('12')
+  })
+})

@@ -49,6 +49,29 @@ export function cleanSvg(raw: string | undefined | null): string {
   } catch { return '' }
 }
 
+const SVG_IN_TEXT = /<svg[\s\S]*?<\/svg>|&lt;svg[\s\S]*?&lt;\/svg&gt;/i
+const unescapeTags = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&')
+
+/**
+ * Some AI models put the drawing's SVG code inside the question text instead of the figure field.
+ * Takes it out of the text (and choices) and keeps it as the figure when there is none yet.
+ * Returns the same object when there is nothing to fix.
+ */
+export function liftSvg<T extends { stem: string; items?: { text: string }[]; figure?: string }>(q: T): T {
+  const has = (s?: string) => !!s && /<svg|&lt;svg/i.test(s)
+  if (!has(q.stem) && !q.items?.some((i) => has(i.text))) return q
+  let figure = q.figure ?? ''
+  const take = (s: string) => {
+    const m = SVG_IN_TEXT.exec(s)
+    if (!m) return s
+    if (!figure) figure = cleanSvg(unescapeTags(m[0]))
+    return take(s.replace(m[0], ' ').replace(/[ \t]{2,}/g, ' ').replace(/\s+$/g, '').trim())
+  }
+  const stem = take(q.stem)
+  const items = q.items?.map((i) => (has(i.text) ? { ...i, text: take(i.text) } : i))
+  return { ...q, stem, ...(items ? { items } : {}), ...(figure ? { figure } : {}) }
+}
+
 /** Draws a figure into a PNG (for the Word file). Width in pixels; height follows the drawing. */
 export async function svgToPng(svg: string, width = 520): Promise<{ data: Uint8Array; width: number; height: number } | null> {
   const clean = cleanSvg(svg)
