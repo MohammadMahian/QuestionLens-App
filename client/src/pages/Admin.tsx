@@ -978,10 +978,16 @@ function FeedbackTab() {
   const [filter, setFilter] = useState<'all' | FeedbackStatus>('all')
   const [replies, setReplies] = useState<Record<number, string>>({})
   const [del, setDel] = useState<number | null>(null)
+  const [pics, setPics] = useState<Record<number, string[]>>({})
+  // the order is fixed when the list loads: a reply or status change must not move the card under the admin's hand
+  const order = useRef<number[]>([])
+  if (rows && order.current.length !== rows.length) order.current = rows.map((r) => r.id)
   const update = async (id: number, body: { status?: FeedbackStatus; reply?: string }, msg?: string) => {
     try { await api(`/feedback/${id}`, { method: 'PUT', body }); if (msg) toast(msg); reload() } catch (e) { toast(errorText(e, lang), 'error') }
   }
-  const list = (rows ?? []).filter((r) => filter === 'all' || r.status === filter)
+  const showPics = (id: number) => api<string[]>(`/feedback/${id}/images`).then((p) => setPics((x) => ({ ...x, [id]: p })), (e) => toast(errorText(e, lang), 'error'))
+  const pos = (id: number) => { const i = order.current.indexOf(id); return i < 0 ? -1 : i }
+  const list = (rows ?? []).filter((r) => filter === 'all' || r.status === filter).sort((a, b) => pos(a.id) - pos(b.id))
   const count = (s: FeedbackStatus) => (rows ?? []).filter((r) => r.status === s).length
   return (
     <Card title={t('শিক্ষকদের মতামত, সমস্যা ও প্রস্তাব', 'Teacher feedback, problems and ideas')}
@@ -998,14 +1004,15 @@ function FeedbackTab() {
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge>{L(FB_KIND[f.kind])}</Badge>
                   <Badge color={STATUS_COLOR[f.status]}>{L(STATUS_LABEL[f.status])}</Badge>
-                  <span className="text-sm font-medium">{f.userName ?? '—'}</span>
+                  <span className="text-sm font-medium">{f.userName ?? t('মুছে ফেলা অ্যাকাউন্ট', 'Deleted account')}</span>
                   {f.page && <code className="text-xs text-slate-500">{f.page}</code>}
                   <span className="ml-auto text-xs text-slate-500">{fmtDate(f.createdAt, lang)}</span>
                   <IconButton label={t('মুছুন', 'Delete')} className="hover:!text-red-600" onClick={() => setDel(f.id)}><Trash2 className="size-4" /></IconButton>
                 </div>
                 <p className="mt-2 font-semibold">{f.title}</p>
                 {f.body && <p className="whitespace-pre-wrap text-sm text-slate-600 dark:text-slate-300">{f.body}</p>}
-                {f.images.length > 0 && <div className="mt-2 flex flex-wrap gap-2">{f.images.map((src, i) => <a key={i} href={src} target="_blank" rel="noreferrer"><img src={src} alt="" className="h-28 rounded border border-slate-200 object-contain dark:border-slate-700" /></a>)}</div>}
+                {!pics[f.id] && (f.imageCount ?? 0) > 0 && <Button size="sm" className="mt-2" onClick={() => showPics(f.id)}>{t(`ছবি দেখুন (${uiNum(f.imageCount!)})`, `Show pictures (${f.imageCount})`)}</Button>}
+                {(pics[f.id] ?? f.images).length > 0 && <div className="mt-2 flex flex-wrap gap-2">{(pics[f.id] ?? f.images).map((src, i) => <a key={i} href={src} target="_blank" rel="noreferrer"><img src={src} alt="" className="h-28 rounded border border-slate-200 object-contain dark:border-slate-700" /></a>)}</div>}
                 <div className="mt-3 space-y-2">
                   <Textarea rows={2} placeholder={t('উত্তর লিখুন — শিক্ষক তাঁর "মতামত ও সমস্যা" পাতায় দেখবেন', 'Write a reply — the teacher sees it on their Feedback page')}
                     value={replies[f.id] ?? f.reply} onChange={(e) => setReplies({ ...replies, [f.id]: e.target.value })} />

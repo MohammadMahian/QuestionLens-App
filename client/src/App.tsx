@@ -24,7 +24,10 @@ export const isAdminPath = () => /^\/admin\/?$/.test(location.pathname)
 function usePage(): [Page, (p: Page) => void] {
   const read = () => {
     const h = location.hash.replace('#/', '') as Page
-    return PAGES.includes(h) ? h : 'create'
+    if (PAGES.includes(h)) return h
+    // an unknown address opens Create and the address bar says so too
+    if (location.hash) history.replaceState(null, '', `${location.pathname}#/create`)
+    return 'create'
   }
   const [page, setPage] = useState<Page>(read)
   useEffect(() => {

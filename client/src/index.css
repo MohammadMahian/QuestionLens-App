@@ -46,6 +46,8 @@
 @keyframes toast { from { opacity: 0; transform: translateY(8px) } to { opacity: 1; transform: none } }
 
 html { -webkit-text-size-adjust: 100%; }
+/* a very long word or link wraps instead of running off the page */
+#root { overflow-wrap: anywhere; }
 body { @apply bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100; }
 :focus-visible { outline: 2px solid var(--color-brand-500); outline-offset: 2px; }
 

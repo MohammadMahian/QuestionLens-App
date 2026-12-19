@@ -22,7 +22,13 @@ export function LoginPage({ setup, admin = false }: { setup: boolean; admin?: bo
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF((s) => ({ ...s, [k]: e.target.value }))
 
   useEffect(() => { if (!admin && !setup) api<NonNullable<typeof signup>>('/signup').then(setSignup, () => {}) }, [admin, setup])
-  const go = (m: Mode) => { setMode(m); setErr(''); setDone('') }
+  const go = (m: Mode) => {
+    setMode(m); setErr(''); setDone('')
+    // a typed (maybe wrong) login password must not become the new account's password
+    setF((s) => ({ ...s, password: '', password2: '' }))
+    // leaving the reset form drops the reset address, so a login afterwards opens the app
+    if (m !== 'reset' && resetToken()) history.replaceState(null, '', location.pathname)
+  }
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()

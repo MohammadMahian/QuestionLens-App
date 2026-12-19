@@ -11,6 +11,13 @@
         const t = JSON.parse(localStorage.getItem('questionlens-ui') || '{}').state?.theme || 'system'
         if (t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.classList.add('dark')
       } catch {}
+      // opened straight from the folder: the app needs its server, so say where to open it
+      if (location.protocol === 'file:') document.addEventListener('DOMContentLoaded', function () {
+        document.getElementById('root').innerHTML = '<div style="font-family:sans-serif;max-width:32rem;margin:15vh auto;padding:1.5rem;text-align:center;line-height:1.6">' +
+          '<h1 style="font-size:1.4rem">QuestionLens</h1><p>এই পাতা ফোল্ডার থেকে সরাসরি খোলে না। সার্ভার চালু করে ব্রাউজারে খুলুন:</p>' +
+          '<p><a href="http://localhost:8787/" style="font-size:1.2rem">http://localhost:8787</a></p>' +
+          '<p style="color:#64748b">This page does not open from the folder. Start the server and open the address above.</p></div>'
+      })
     </script>
   </head>
   <body>

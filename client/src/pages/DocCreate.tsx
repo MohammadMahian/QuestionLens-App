@@ -337,6 +337,8 @@ function SlideBody({ s, th, edit }: { s: DocSection; th: DocTheme; edit: (p: Par
 function TableEdit({ rows, th, onChange, small, print }: { rows: string[][]; th: DocTheme; onChange: (r: string[][]) => void; small?: boolean; print?: { accent: string; soft: string } }) {
   const A = print?.accent ?? th.accent, S = print?.soft ?? th.soft
   return (
+    // on a narrow phone a wide table scrolls inside its box instead of widening the page
+    <div className={small ? undefined : 'max-w-full overflow-x-auto'}>
     <table className="w-full border-collapse" style={small ? { fontSize: rows.length > 6 ? '1.5cqw' : '1.8cqw' } : undefined}>
       <tbody>
         {rows.map((r, ri) => (
@@ -346,6 +348,7 @@ function TableEdit({ rows, th, onChange, small, print }: { rows: string[][]; th:
         ))}
       </tbody>
     </table>
+    </div>
   )
 }
 
