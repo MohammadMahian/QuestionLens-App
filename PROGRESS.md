@@ -60,3 +60,11 @@
 - Create › Slides / assignment from a topic: editable on screen; slides → PowerPoint (pptxgenjs), assignment → Word / print-PDF.
 - New deps: nodemailer 10, pptxgenjs 4 (image-size overridden to ^2.4.0); npm audit clean.
 - Backup before this: data/backup/questionlens-2026-12-18-before-accounts.db
+
+## Round 5 — in progress (started 2026-12-19)
+Remaining (tick when done and tested):
+- [ ] Email check on sign-up (6-digit code by email; AI blocked until checked, login allowed); "password changed" email; admin's own email check. Needs Gmail set in admin.
+- [ ] OMR in the board (SSC/Dakhil) style: roll, registration, subject code, set code bubbles, signatures; paper header (institution, exam, class, subject) on top.
+- [ ] Text colour / bold / highlight on any selected words (paper, slides, assignment), kept in Word/PDF.
+- [ ] Slides/assignment like Canva: 6–8 themes, AI picks a layout per slide (title, two columns, table, steps, compare); questions before making (count, class, language, short/detailed, cover info, tables/charts).
+Done in an earlier round already: paper toolbar wraps on phones; forgot-password link by email (not yet tried with a real Gmail).
