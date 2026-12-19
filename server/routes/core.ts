@@ -4,7 +4,7 @@ import { notifyPasswordChanged } from '../mail.ts'
 import { db, getSetting, sampleKey } from '../db.ts'
 import {
   hashPassword, verifyPassword, createSession, destroySession, requireUser, findUserForLogin, toUser,
-  loginBlocked, noteLoginFail, clearLoginFails, endSessions, sessionToken,
+  loginBlocked, noteLoginFail, clearLoginFails, endSessions, sessionToken, isSecure, verifyDummy,
 } from '../auth.ts'
 import { canSavePaper } from '../plan.ts'
 import { noteQuality } from '../ai/health.ts'
@@ -12,7 +12,6 @@ import type { Question, TaxonomyItem } from '../../shared/types.ts'
 
 export const core = Router()
 
-const isSecure = (req: { secure: boolean; headers: Record<string, unknown> }) => req.secure || req.headers['x-forwarded-proto'] === 'https'
 const userCount = () => (db.prepare('SELECT COUNT(*) n FROM users').get() as { n: number }).n
 
 // ---------- setup / auth ----------
@@ -30,11 +29,13 @@ core.post('/setup', (req, res) => {
 
 core.post('/login', (req, res) => {
   const { username, password } = req.body ?? {}
-  const key = `${String(username).toLowerCase()}|${req.ip}`
-  if (loginBlocked(key)) return void res.status(429).json({ error: 'too_many' })
-  const row = findUserForLogin(String(username ?? ''))
+  const name = String(username ?? '').toLowerCase().slice(0, 120)
+  const key = `${name}|${req.ip}`, acct = `acct|${name}`
+  if (loginBlocked(key) || loginBlocked(acct)) return void res.status(429).json({ error: 'too_many' })
+  const row = findUserForLogin(String(username ?? '').slice(0, 120))
+  if (!row) verifyDummy(String(password ?? ''))
   if (!row || !row.active || !verifyPassword(String(password ?? ''), row.password_hash)) {
-    noteLoginFail(key)
+    noteLoginFail(key); noteLoginFail(acct)
     return void res.status(401).json({ error: 'bad_login' })
   }
   clearLoginFails(key)
@@ -63,6 +64,14 @@ core.get('/profile', requireUser, (req, res) => {
   res.json(row ? JSON.parse(row.data) : {})
 })
 core.put('/profile', requireUser, (req, res) => {
+  // only the paper header fields; a logo is a small raster picture
+  const b = req.body ?? {}
+  const logo = String(b.logo ?? '')
+  if (logo && (!/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(logo) || logo.length > 700_000))
+    return void res.status(400).json({ error: 'invalid', message: 'লোগো PNG/JPG ছবি হতে হবে, ৫০০ KB-এর কম' })
+  const data: Record<string, string> = {}
+  for (const k of ['institution', 'address', 'logo'] as const) if (b[k] !== undefined) data[k] = k === 'logo' ? logo : String(b[k]).slice(0, 300)
+  req.body = data
   db.prepare('INSERT INTO profiles(user_id, data) VALUES(?, ?) ON CONFLICT(user_id) DO UPDATE SET data = excluded.data')
     .run(req.user!.id, JSON.stringify(req.body ?? {}))
   res.json({ ok: true })

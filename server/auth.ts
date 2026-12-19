@@ -11,6 +11,13 @@ export function hashPassword(pw: string): string {
   const hash = scryptSync(pw, salt, 64)
   return `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`
 }
+/** HTTPS only when the server or its trusted proxy says so (never a header the browser can send itself). */
+export const isSecure = (req: Request) => req.secure || process.env.QL_HTTPS === '1'
+
+// a hash to check against when the account does not exist, so a wrong username takes as long as a wrong password
+const DUMMY = hashPassword(randomBytes(16).toString('hex'))
+export function verifyDummy(pw: string) { verifyPassword(pw, DUMMY) }
+
 export function verifyPassword(pw: string, stored: string): boolean {
   const [, saltHex, hashHex] = stored.split('$')
   if (!saltHex || !hashHex) return false
@@ -107,11 +114,20 @@ export function findUserForLogin(login: string): UserRow | undefined {
   return db.prepare('SELECT * FROM users WHERE username = ? OR (email != \'\' AND email = ? COLLATE NOCASE)').get(login, login) as UserRow | undefined
 }
 
-// Simple login throttle: 10 failures per username+ip per 15 minutes.
+// Login throttle: 10 failures per username+ip per 15 minutes, and 30 per username from anywhere.
 const fails = new Map<string, { n: number; until: number }>()
 export function loginBlocked(key: string): boolean {
   const f = fails.get(key)
-  return !!f && f.n >= 10 && f.until > Date.now()
+  const max = key.startsWith('acct|') ? 30 : 10
+  return !!f && f.n >= max && f.until > Date.now()
+}
+/** Forget expired sessions, reset links, codes and throttle entries (runs every 10 minutes). */
+export function housekeeping() {
+  const now = Date.now()
+  db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now)
+  db.prepare('DELETE FROM password_resets WHERE expires_at < ?').run(now - 24 * 3600_000)
+  db.prepare('DELETE FROM email_codes WHERE expires_at < ?').run(now)
+  for (const [k, f] of fails) if (f.until < now) fails.delete(k)
 }
 export function noteLoginFail(key: string) {
   const f = fails.get(key)

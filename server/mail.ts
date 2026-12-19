@@ -132,6 +132,22 @@ export function changedMail(name: string, at: Date) {
   })
 }
 
+/** Tell the old address that the account's email was changed. Never blocks or fails the request. */
+export function notifyEmailChanged(user: { name: string; email: string }, next: string) {
+  if (!user.email || !mailReady()) return
+  const b = brand()
+  const m = render({
+    preheader: 'Your email address was changed · আপনার ইমেইল ঠিকানা বদলানো হয়েছে',
+    en: { title: 'Your email address was changed', greeting: `Hi ${user.name},`,
+      lines: [`The email address of your ${b} account was changed to ${next}.`],
+      safety: 'If you did not do this, contact the admin at once.' },
+    bn: { title: 'আপনার ইমেইল ঠিকানা বদলানো হয়েছে', greeting: `প্রিয় ${user.name},`,
+      lines: [`আপনার ${b} অ্যাকাউন্টের ইমেইল বদলে ${next} করা হয়েছে।`],
+      safety: 'আপনি নিজে না বদলালে এখনই অ্যাডমিনকে জানান।' },
+  })
+  sendMail(user.email, `${b} — Your email was changed · ইমেইল বদলানো হয়েছে`, m.text, m.html).catch((e) => console.error('email-changed mail failed:', (e as Error).message))
+}
+
 /** Tell the owner their password changed. Never blocks or fails the request. */
 export function notifyPasswordChanged(user: { name: string; email: string }) {
   if (!user.email || !mailReady()) return

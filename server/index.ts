@@ -1,8 +1,9 @@
 import express from 'express'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 import { seedDefaults } from './db.ts'
-import { loadUser } from './auth.ts'
+import { loadUser, housekeeping } from './auth.ts'
 import { core } from './routes/core.ts'
 import { account } from './routes/account.ts'
 import { ai } from './routes/ai.ts'
@@ -14,23 +15,44 @@ seedDefaults()
 
 const app = express()
 app.disable('x-powered-by')
-if (process.env.QL_TRUST_PROXY) app.set('trust proxy', 1)
-app.use(express.json({ limit: '60mb' }))
-app.use((_req, res, next) => {
+// QL_TRUST_PROXY = how many proxies stand in front (1 for nginx, 2 for Cloudflare + nginx). Unset = none.
+if (process.env.QL_TRUST_PROXY) app.set('trust proxy', Number(process.env.QL_TRUST_PROXY) || 1)
+
+// the page's own inline script (theme before first paint) is allowed by its hash, nothing else inline
+const dist = resolve('dist')
+const inlineHashes = existsSync(resolve(dist, 'index.html'))
+  ? [...readFileSync(resolve(dist, 'index.html'), 'utf8').matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => `'sha256-${createHash('sha256').update(m[1]).digest('base64')}'`).join(' ')
+  : ''
+const CSP = [
+  "default-src 'self'", `script-src 'self' 'wasm-unsafe-eval' blob: ${inlineHashes}`, "worker-src 'self' blob:",
+  "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:", "font-src 'self' data:", "connect-src 'self' data: blob:",
+  "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'self'",
+].join('; ')
+app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('Referrer-Policy', 'same-origin')
   res.setHeader('X-Frame-Options', 'SAMEORIGIN')
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(), payment=()')
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin')
+  if (!req.path.startsWith('/api/export/page/')) res.setHeader('Content-Security-Policy', CSP)
+  if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
   next()
 })
 // Same-origin check for state-changing API calls (CSRF guard alongside SameSite cookies).
 app.use('/api', (req, res, next) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     const origin = req.headers.origin
-    if (origin && new URL(origin).host !== req.headers.host) return void res.status(403).json({ error: 'origin' })
+    let host = ''
+    try { host = origin ? new URL(origin).host : '' } catch { host = '?' }
+    if (origin && host !== req.headers.host) return void res.status(403).json({ error: 'origin' })
   }
   next()
 })
 app.use('/api', loadUser)
+// Request bodies: small by default. Only logged-in users get room for pictures and papers, and only where needed.
+const small = express.json({ limit: '200kb' }), big = express.json({ limit: '60mb' })
+const BIG = /^\/api\/(ai\/run|export\/pdf|feedback|questions|papers\/|profile|admin\/)/
+app.use((req, res, next) => (req.user && BIG.test(req.path) ? big : small)(req, res, next))
 app.use('/api/export', exportRoute)
 app.use('/api', account)
 app.use('/api', core)
@@ -39,7 +61,6 @@ app.use('/api/admin', admin)
 app.use('/api/feedback', feedback)
 app.use('/api', (_req, res) => { res.status(404).json({ error: 'not_found' }) })
 
-const dist = resolve('dist')
 if (existsSync(dist)) {
   app.use(express.static(dist, { index: false, maxAge: '1h' }))
   // SPA fallback for page routes only: a missing file (old /assets chunk, .js, .wasm…) must 404, not get index.html
@@ -54,4 +75,6 @@ app.use((err: Error, _req: express.Request, res: express.Response, _next: expres
 })
 
 const port = Number(process.env.PORT ?? 8787)
+setInterval(housekeeping, 10 * 60_000).unref()
+housekeeping()
 app.listen(port, () => console.log(`QuestionLens server: http://localhost:${port}`))

@@ -3,15 +3,14 @@ import { Router, type Request } from 'express'
 import { randomBytes, createHash, randomInt } from 'node:crypto'
 import { db, getSetting } from '../db.ts'
 import {
-  hashPassword, verifyPassword, createSession, requireUser, findUserForLogin, toUser, endSessions, sessionToken,
+  hashPassword, verifyPassword, createSession, requireUser, findUserForLogin, toUser, endSessions, sessionToken, isSecure,
   type UserRow,
 } from '../auth.ts'
 import { limitsFor, freeLimits, usedToday, prices, paymentInfo, PLAN_MONTHS, packages, creditPacks, activePackage, creditsOf } from '../plan.ts'
-import { mailReady, sendMail, resetMail, codeMail, notifyPasswordChanged } from '../mail.ts'
+import { mailReady, sendMail, resetMail, codeMail, notifyPasswordChanged, notifyEmailChanged } from '../mail.ts'
 
 export const account = Router()
 
-const isSecure = (req: Request) => req.secure || req.headers['x-forwarded-proto'] === 'https'
 const bad = (message: string, error = 'invalid') => ({ error, message })
 
 // ---------- validation ----------
@@ -62,22 +61,29 @@ account.post('/signup', (req, res) => {
 
 // ---------- forgotten password ----------
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
-/** Where reset links point: the address the admin set, else the address this request came to. */
-function siteUrl(req: Request): string {
-  const set = (getSetting('site_url') ?? '').replace(/\/+$/, '')
-  return set || `${isSecure(req) ? 'https' : 'http'}://${req.headers.host}`
+/**
+ * Where reset links point: the address the admin set (or QL_SITE_URL). Never the address the request
+ * names, which anyone can fake; only a request to this computer itself (localhost) may use its own address.
+ */
+function siteUrl(req: Request): string | null {
+  const set = (getSetting('site_url') || process.env.QL_SITE_URL || '').replace(/\/+$/, '')
+  if (/^https?:\/\/[^\s/]+$/i.test(set)) return set
+  const host = String(req.headers.host ?? '')
+  return /^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i.test(host) ? `http://${host}` : null
 }
 
 account.post('/password/forgot', async (req, res) => {
   const email = clean(req.body?.email, 120).toLowerCase()
-  if (!mailReady()) return void res.json({ ok: true, mail: false })
+  const site = siteUrl(req)
+  if (!site) console.warn('reset mail not sent: set the website address (admin › email settings) first')
+  if (!mailReady() || !site) return void res.json({ ok: true, mail: false })
   // the same answer whether or not the address has an account, so addresses cannot be tested here
   if (!EMAIL.test(email) || tooMany(`forgot|${req.ip}`, 5, 3600_000) || tooMany(`forgot|${email}`, 3, 3600_000)) return void res.json({ ok: true, mail: true })
   const u = db.prepare("SELECT * FROM users WHERE email = ? COLLATE NOCASE AND active = 1").get(email) as UserRow | undefined
   if (u) {
     const token = randomBytes(32).toString('base64url')
     db.prepare('INSERT INTO password_resets(token_hash, user_id, expires_at) VALUES(?, ?, ?)').run(sha(token), u.id, Date.now() + 3600_000)
-    const m = resetMail(u.name, `${siteUrl(req)}/#/reset/${token}`)
+    const m = resetMail(u.name, `${site}/#/reset/${token}`)
     try { await sendMail(u.email, `${getSetting('mail_from') || 'QuestionLens'} — Reset your password · পাসওয়ার্ড রিসেট`, m.text, m.html) } catch (e) { console.error('reset mail failed:', (e as Error).message) }
   }
   res.json({ ok: true, mail: true })
@@ -109,7 +115,14 @@ account.put('/me', requireUser, (req, res) => {
   if (!email && req.user!.role !== 'admin') return void res.status(400).json(bad('ইমেইল দিন — পাসওয়ার্ড ভুলে গেলে এতে লিংক যাবে'))
   if (email && db.prepare('SELECT 1 FROM users WHERE email = ? COLLATE NOCASE AND id != ?').get(email, req.user!.id)) return void res.status(409).json(bad('এই ইমেইল অন্য একটি অ্যাকাউন্টে আছে', 'duplicate'))
   const changed = email.toLowerCase() !== String(req.user!.email ?? '').toLowerCase()
+  // a new email decides where reset links go: only the owner, who knows the password, may change it
+  if (changed) {
+    const row = findUserForLogin(req.user!.username)!
+    if (!verifyPassword(String(b.password ?? ''), row.password_hash))
+      return void res.status(400).json(bad('ইমেইল বদলাতে বর্তমান পাসওয়ার্ড দিন', 'bad_password'))
+  }
   db.prepare(`UPDATE users SET name = ?, phone = ?, email = ?${changed ? ', email_verified = 0' : ''} WHERE id = ?`).run(name, phone, email, req.user!.id)
+  if (changed && req.user!.email) notifyEmailChanged({ name: req.user!.name, email: req.user!.email }, email)
   if (changed && email && mailReady()) void sendCode(req.user!.id).catch((e) => console.error('code mail failed:', (e as Error).message))
   res.json({ user: toUser(db.prepare('SELECT * FROM users WHERE id = ?').get(req.user!.id) as unknown as UserRow) })
 })

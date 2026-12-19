@@ -58,18 +58,19 @@ function ProfileCard() {
   const lang = useUi((s) => s.lang)
   const user = useAuth((s) => s.user)!
   const [edit, setEdit] = useState(false)
-  const [f, setF] = useState({ name: '', phone: '', email: '', institution: '' })
+  const [f, setF] = useState({ name: '', phone: '', email: '', institution: '', password: '' })
   const [profile, setProfile] = useState<Record<string, unknown>>({})
   const [busy, setBusy] = useState(false)
   useEffect(() => { api<Record<string, unknown>>('/profile').then((p) => setProfile(p ?? {}), () => {}) }, [])
-  const open = () => { setF({ name: user.name, phone: user.phone ?? '', email: user.email ?? '', institution: String(profile.institution ?? '') }); setEdit(true) }
+  const open = () => { setF({ name: user.name, phone: user.phone ?? '', email: user.email ?? '', institution: String(profile.institution ?? ''), password: '' }); setEdit(true) }
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF((s) => ({ ...s, [k]: e.target.value }))
 
+  const emailChanged = f.email.trim().toLowerCase() !== String(user.email ?? '').toLowerCase()
   const save = async (e: React.FormEvent) => {
     e.preventDefault()
     setBusy(true)
     try {
-      const { user: u } = await api<{ user: typeof user }>('/me', { method: 'PUT', body: { name: f.name, phone: f.phone, email: f.email } })
+      const { user: u } = await api<{ user: typeof user }>('/me', { method: 'PUT', body: { name: f.name, phone: f.phone, email: f.email, ...(emailChanged ? { password: f.password } : {}) } })
       if (f.institution.trim() !== String(profile.institution ?? '')) {
         const next = { ...profile, institution: f.institution.trim() }
         await api('/profile', { method: 'PUT', body: next }); setProfile(next)
@@ -108,6 +109,7 @@ function ProfileCard() {
             <Field label={t('মোবাইল নম্বর', 'Mobile number')}>{(id) => <Input id={id} type="tel" value={f.phone} onChange={set('phone')} placeholder="01XXXXXXXXX" required={user.role !== 'admin'} />}</Field>
             <Field label={t('ইমেইল', 'Email')} hint={t('পাসওয়ার্ড ভুলে গেলে এই ইমেইলে লিংক যাবে', 'Password reset links go here')}>{(id) => <Input id={id} type="email" value={f.email} onChange={set('email')} required={user.role !== 'admin'} />}</Field>
           </div>
+          {emailChanged && <Field label={t('বর্তমান পাসওয়ার্ড', 'Current password')} hint={t('ইমেইল বদলাতে পাসওয়ার্ড লাগবে', 'Needed to change the email')}>{(id) => <Input id={id} type="password" value={f.password} onChange={set('password')} autoComplete="current-password" required />}</Field>}
           <Field label={t('প্রতিষ্ঠানের নাম', 'Institution name')} hint={t('প্রশ্নপত্রের শিরোনামে বসবে', 'Used in the paper header')}>{(id) => <Input id={id} value={f.institution} onChange={set('institution')} />}</Field>
           <div className="flex gap-2">
             <Button type="submit" variant="primary" loading={busy} icon={<Check className="size-4" />}>{t('সংরক্ষণ', 'Save')}</Button>
