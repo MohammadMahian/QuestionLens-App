@@ -5,11 +5,26 @@ import { decrypt } from './auth.ts'
 
 export const mailReady = () => !!(getSetting('mail_user') && getSetting('mail_pass'))
 
+// One pooled connection for the current account, made again when the admin changes it.
+// Timeouts keep a slow or blocked Gmail from holding a request open.
+let pooled: { key: string; t: ReturnType<typeof nodemailer.createTransport> } | null = null
+function transport(user: string, pass: string) {
+  const key = `${user}\n${pass}`
+  if (pooled?.key !== key) {
+    pooled?.t.close()
+    pooled = { key, t: nodemailer.createTransport({
+      host: 'smtp.gmail.com', port: 465, secure: true, auth: { user, pass },
+      pool: true, maxConnections: 2, connectionTimeout: 15_000, greetingTimeout: 15_000, socketTimeout: 30_000,
+    }) }
+  }
+  return pooled.t
+}
+
 export async function sendMail(to: string, subject: string, text: string, html: string) {
   const user = getSetting('mail_user') ?? ''
   const pass = decrypt(getSetting('mail_pass') ?? '')
   if (!user || !pass) throw new Error('mail_not_set')
-  const t = nodemailer.createTransport({ host: 'smtp.gmail.com', port: 465, secure: true, auth: { user, pass } })
+  const t = transport(user, pass)
   const from = `"${(getSetting('mail_from') || 'QuestionLens').replace(/["\r\n]/g, '')}" <${user}>`
   await t.sendMail({ from, to, subject, text, html })
 }
