@@ -2,11 +2,13 @@
 // "way of working" lives in the database and not inside any one model.
 import { db } from '../db.ts'
 import type { AiTask, DocRequest, GenerateRequest, ImproveAction, Question } from '../../shared/types.ts'
+import { STYLE_BY_ID } from '../../shared/qstyles.ts'
 
 interface Ctx { subject?: string; className?: string; type?: string; noteStyle?: 'class' | 'student' }
 
 const OUTPUT_RULES = `আউটপুট শুধু JSON, নির্দিষ্ট স্কিমা অনুযায়ী।
 - type: mcq | cq | short | broad | fill | tf
+- style: চাওয়া ধরনের id (নিচে প্রতিটি ধরনের পাশে দেওয়া); কোনো ধরন চাওয়া না হলে ""।
 - MCQ: stem এ প্রশ্ন, options এ অপশনগুলো (ক/খ/গ/ঘ লেবেল ছাড়া)। সঠিক উত্তর জানা থাকলে answer_index (0 থেকে শুরু)।
 - CQ: উদ্দীপক stem এ, অংশগুলো parts এ (লেবেল ছাড়া), প্রতিটির marks।
 - fill: শূন্যস্থান ______ দিয়ে লিখবে।
@@ -166,13 +168,23 @@ export function countsText(r: GenerateRequest): string {
     .join(', ')
 }
 
+/** One kind of question and how many of each level, for the prompt. */
+function partText(style: string, counts: GenerateRequest['counts']): string {
+  const st = STYLE_BY_ID.get(style)!
+  return `• ${st.bn} (type: "${st.base}", style: "${st.id}", প্রতিটির নম্বর ${st.marks}) — ${countsText({ counts } as GenerateRequest)}${st.group === 'english' ? ' — প্রশ্ন, অনুচ্ছেদ ও উত্তর ইংরেজিতে' : ''}\n  কেমন হবে: ${st.rule}`
+}
+
 export function generateText(r: GenerateRequest): string {
+  const parts = (r.parts ?? []).filter((p) => STYLE_BY_ID.has(p.style))
   return [
     `শ্রেণি: ${r.className || 'উল্লেখ নেই'}`,
     `বিষয়: ${r.subject || 'উল্লেখ নেই'}`,
     `অধ্যায়/টপিক: ${r.chapter || 'যেকোনো'}`,
-    `প্রশ্নের ধরন: ${TYPE_BN[r.type] ?? r.type} (type: "${r.type}")`,
-    `কয়টি: ${countsText(r)} — প্রতিটি প্রশ্নে difficulty ঠিকমতো দেবে।`,
+    ...(parts.length
+      ? [`এই ধরনগুলো, ঠিক এই সংখ্যায় বানাবে (প্রতিটি প্রশ্নে type ও style ঠিকমতো দেবে; এখানে যে ধরন চাওয়া হয়নি তা দেবে না):\n${parts.map((p) => partText(p.style, p.counts)).join('\n')}`,
+        'প্রতিটি প্রশ্নে difficulty ঠিকমতো দেবে।']
+      : [`প্রশ্নের ধরন: ${TYPE_BN[r.type] ?? r.type} (type: "${r.type}")`,
+        `কয়টি: ${countsText(r)} — প্রতিটি প্রশ্নে difficulty ঠিকমতো দেবে।`]),
     r.notes ? `অতিরিক্ত নির্দেশনা: ${r.notes}` : '',
   ].filter(Boolean).join('\n')
 }

@@ -7,7 +7,7 @@ import { api, errorText } from '../lib/api.ts'
 import { Badge, Button, Card, Confirm, Empty, IconButton, Input, Modal, Segmented, Select, Spinner, toast, cx } from '../components/ui.tsx'
 import { QuestionEditor } from '../components/QuestionEditor.tsx'
 import { MathText } from '../components/MathText.tsx'
-import { typeLabel, diffLabel, DIFF_COLOR } from '../lib/labels.ts'
+import { typeLabel, qLabel, diffLabel, DIFF_COLOR } from '../lib/labels.ts'
 import { addToPaper } from '../store/paper.ts'
 import { download, uid, BN_LETTERS } from '../lib/util.ts'
 import { go } from '../App.tsx'
@@ -180,7 +180,7 @@ export function BankPage() {
                   <input type="checkbox" className="mt-0.5 size-5 shrink-0 accent-brand-600 sm:mt-1 sm:size-4" checked={sel.has(x.id)} onChange={() => toggle(x.id)} aria-label={t('বাছাই', 'Select')} />
                   <div className="min-w-0 flex-1 cursor-pointer" onClick={() => toggle(x.id)}>
                     <div className="mb-1 flex flex-wrap items-center gap-1.5">
-                      <Badge>{typeLabel(x.type, lang)}</Badge>
+                      <Badge>{qLabel(x, lang)}</Badge>
                       {x.meta.difficulty && <Badge color={DIFF_COLOR[x.meta.difficulty]}>{diffLabel(x.meta.difficulty, lang)}</Badge>}
                       {x.meta.className && <Badge color="brand">{x.meta.className}</Badge>}
                       {x.meta.subject && <span className="text-xs text-slate-500">{x.meta.subject}{x.meta.chapter && ` · ${x.meta.chapter}`}</span>}

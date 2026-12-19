@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ScanLine, ChevronDown, Check, Sparkles, Library, FileText, LifeBuoy, LogOut, MessageSquareWarning, Crown } from 'lucide-react'
+import { ScanLine, ChevronDown, Check, Sparkles, Library, FileText, LogOut, MessageSquareWarning, Crown } from 'lucide-react'
 import { useAuth } from './store/auth.ts'
 import { useT, useUi, uiNum } from './store/ui.ts'
 import { usePaper } from './store/paper.ts'
@@ -8,7 +8,6 @@ import { LoginPage, resetToken } from './pages/Login.tsx'
 import { CreatePage, createKindOf, createMenu, type CreateKind } from './pages/Create.tsx'
 import { BankPage } from './pages/Bank.tsx'
 import { PaperPage } from './pages/Paper.tsx'
-import { HelpPage } from './pages/Help.tsx'
 import { FeedbackPage } from './pages/Feedback.tsx'
 import { AdminApp } from './AdminApp.tsx'
 import { LangToggle, ThemeToggle } from './components/Toggles.tsx'
@@ -17,8 +16,8 @@ import { Avatar } from './components/Avatar.tsx'
 import { EmailGate, siteMail } from './components/EmailVerify.tsx'
 import { PlansPage } from './pages/Plans.tsx'
 
-export type Page = 'create' | 'bank' | 'paper' | 'plans' | 'help' | 'feedback' | 'account'
-const PAGES: Page[] = ['create', 'bank', 'paper', 'plans', 'help', 'feedback', 'account']
+export type Page = 'create' | 'bank' | 'paper' | 'plans' | 'feedback' | 'account'
+const PAGES: Page[] = ['create', 'bank', 'paper', 'plans', 'feedback', 'account']
 
 // The admin panel is a separate interface at /admin; the teacher site never links to it.
 export const isAdminPath = () => /^\/admin\/?$/.test(location.pathname)
@@ -82,7 +81,6 @@ function Shell() {
     { id: 'bank', icon: <Library className="size-5" />, label: t('প্রশ্ন ব্যাংক', 'Question bank'), short: t('ব্যাংক', 'Bank') },
     { id: 'paper', icon: <FileText className="size-5" />, label: t('প্রশ্নপত্র', 'Question paper'), short: t('প্রশ্নপত্র', 'Paper') },
     { id: 'plans', icon: <Crown className="size-5" />, label: t('সাবস্ক্রিপশন', 'Subscription'), short: t('প্ল্যান', 'Plans') },
-    { id: 'help', icon: <LifeBuoy className="size-5" />, label: t('সাহায্য', 'Help'), short: t('সাহায্য', 'Help') },
     { id: 'feedback', icon: <MessageSquareWarning className="size-5" />, label: t('মতামত ও সমস্যা', 'Feedback'), short: t('মতামত', 'Feedback') },
   ]
 
@@ -121,7 +119,6 @@ function Shell() {
         {page === 'bank' && <BankPage />}
         {page === 'paper' && <PaperPage />}
         {page === 'plans' && <PlansPage />}
-        {page === 'help' && <HelpPage />}
         {page === 'feedback' && <FeedbackPage />}
         {page === 'account' && <AccountPage />}
       </main>

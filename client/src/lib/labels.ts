@@ -1,5 +1,6 @@
 import type { Difficulty, QType } from '../../../shared/types.ts'
 import type { Lang } from '../store/ui.ts'
+import { STYLE_BY_ID } from '../../../shared/qstyles.ts'
 
 export const TYPE_LABEL: Record<QType, [string, string]> = {
   mcq: ['বহুনির্বাচনি', 'MCQ'],
@@ -10,6 +11,8 @@ export const TYPE_LABEL: Record<QType, [string, string]> = {
   tf: ['সত্য/মিথ্যা', 'True/False'],
 }
 export const typeLabel = (t: QType, lang: Lang) => TYPE_LABEL[t][lang === 'bn' ? 0 : 1]
+/** A question's own kind (e.g. "Cloze test with clues") when it has one, else its base type. */
+export const qLabel = (q: { type: QType; style?: string }, lang: Lang) => { const st = q.style ? STYLE_BY_ID.get(q.style) : undefined; return st ? (lang === 'bn' ? st.bn : st.en) : typeLabel(q.type, lang) }
 
 export const DIFF_LABEL: Record<Exclude<Difficulty, ''>, [string, string]> = {
   easy: ['সহজ', 'Easy'],

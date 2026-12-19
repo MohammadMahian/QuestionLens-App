@@ -1,6 +1,7 @@
 // Client side of AI: sends work to our server (which holds the keys and the memory)
 // and turns the JSON answer into Question objects.
 import { DEFAULT_MARKS, type AiResult, type AiTask, type GenerateRequest, type ImproveAction, type Question, type DocRequest } from '../../../shared/types.ts'
+import { STYLE_BY_ID } from '../../../shared/qstyles.ts'
 import { useEffect, useState } from 'react'
 import { api, ApiError, BASE } from './api.ts'
 import { uid } from './util.ts'
@@ -74,9 +75,10 @@ export function aiToQuestions(r: AiResult, meta: Partial<Question['meta']> = {},
     const partSum = items.reduce((s, i) => s + ((i as { marks?: number }).marks ?? 0), 0)
     const q: Question = {
       id: uid(), type: a.type, stem: cleanAiText(a.stem), items, answer,
-      marks: a.type === 'cq' && partSum ? partSum : a.marks ?? DEFAULT_MARKS[a.type],
+      marks: a.type === 'cq' && partSum ? partSum : a.marks ?? STYLE_BY_ID.get(a.style ?? '')?.marks ?? DEFAULT_MARKS[a.type],
       meta: { className: '', subject: '', chapter: '', difficulty: a.difficulty || '', tags: [], ...meta, ...(a.difficulty ? { difficulty: a.difficulty } : {}) },
       source: opts.source, createdAt: now, updatedAt: now,
+      ...(a.style && STYLE_BY_ID.get(a.style)?.base === a.type ? { style: a.style } : {}),
       ...(cleanSvg(a.figure) ? { figure: cleanSvg(a.figure) } : {}),
     }
     if (a.continues_previous && out.length) {

@@ -10,7 +10,7 @@ import { Badge, Button, Card, Confirm, Empty, Field, IconButton, Input, Modal, S
 import { MathText } from '../components/MathText.tsx'
 import { Figure } from '../components/Figure.tsx'
 import { buildSections, questionLabel, sectionLabel, paperTotal, isMixed, shortOptions, answerText, lettered, LETTERS_BN, type Section } from '../lib/paperModel.ts'
-import { typeLabel } from '../lib/labels.ts'
+import { typeLabel, qLabel } from '../lib/labels.ts'
 import { newQuestion } from '../components/QuestionEditor.tsx'
 import { numerals, download, fmtDate } from '../lib/util.ts'
 import { boardText } from '../lib/format.ts'
@@ -1068,7 +1068,7 @@ function QuestionsPanel() {
           {qs.map((q, i) => (
             <li key={q.id} className="flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-sm dark:border-slate-700">
               <span className="w-5 text-slate-400">{uiNum(i + 1)}</span>
-              <Badge>{typeLabel(q.type, lang)}</Badge>
+              <Badge>{qLabel(q, lang)}</Badge>
               <span className="min-w-0 flex-1 truncate" title={q.stem}>{q.stem || '—'}</span>
               <IconButton label={t('উপরে', 'Up')} className="!size-6" disabled={i === 0} onClick={() => move(i, -1)}><ArrowUp className="size-3.5" /></IconButton>
               <IconButton label={t('নিচে', 'Down')} className="!size-6" disabled={i === qs.length - 1} onClick={() => move(i, 1)}><ArrowDown className="size-3.5" /></IconButton>

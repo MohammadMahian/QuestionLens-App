@@ -18,6 +18,8 @@ export interface Question {
   mixed?: boolean
   /** a drawing (geometry figure, graph) as SVG; always cleaned before it is shown */
   figure?: string
+  /** the exact kind it was made as (shared/qstyles.ts), e.g. 'cloze_clue'; type is its base shape */
+  style?: string
   source?: string
   /** set when the question came from AI, used to learn from the user's corrections */
   aiOriginal?: string
@@ -81,6 +83,8 @@ export interface GenerateRequest {
   /** how many questions per difficulty level */
   counts: { easy: number; medium: number; hard: number }
   notes: string
+  /** several kinds at once, each with its own counts (shared/qstyles.ts ids); counts is then their sum */
+  parts?: { style: string; counts: { easy: number; medium: number; hard: number } }[]
 }
 
 export interface TaxonomyItem { id: number; kind: 'class' | 'subject' | 'chapter'; name: string; parentId: number | null; mixed: boolean; sort: number }
@@ -102,6 +106,8 @@ export interface AiQuestion {
   difficulty: Difficulty
   /** SVG drawing for geometry, graphs, circuits; "" when none */
   figure: string
+  /** the kind id asked for (shared/qstyles.ts); "" when none was asked */
+  style?: string
 }
 export interface AiResult { questions: AiQuestion[]; other_text: string }
 
@@ -168,9 +174,10 @@ export const AI_SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['type', 'stem', 'options', 'parts', 'answer', 'answer_index', 'marks', 'continues_previous', 'difficulty', 'figure'],
+        required: ['type', 'style', 'stem', 'options', 'parts', 'answer', 'answer_index', 'marks', 'continues_previous', 'difficulty', 'figure'],
         properties: {
           type: { type: 'string', enum: ['mcq', 'cq', 'short', 'broad', 'fill', 'tf'] },
+          style: { type: 'string' },
           stem: { type: 'string' },
           options: { type: 'array', items: { type: 'string' } },
           parts: {

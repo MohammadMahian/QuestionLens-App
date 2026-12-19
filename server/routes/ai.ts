@@ -6,6 +6,7 @@ import { checkAiLimits, reserveAi, callsLastHour } from '../plan.ts'
 import { mailReady } from '../mail.ts'
 import { decrypt, requireUser } from '../auth.ts'
 import { callAi, AiError, type AiImage } from '../ai/providers.ts'
+import { STYLE_BY_ID } from '../../shared/qstyles.ts'
 import { buildSystem, generateText, analyzeText, improveText, docText } from '../ai/prompt.ts'
 import type { AiTask, DocRequest, GenerateRequest, ImproveAction, Question } from '../../shared/types.ts'
 
@@ -59,8 +60,16 @@ export const stemHash = (stem: string) => createHash('sha256').update(stem.repla
 /** The generate/analyze request with every field limited, so no request can ask for a huge answer. */
 function cleanRequest(r: GenerateRequest): GenerateRequest {
   const n = (v: unknown) => Math.min(40, Math.max(0, Math.floor(Number(v)) || 0))
-  return { className: cut(r?.className, 60), subject: cut(r?.subject, 120), chapter: cut(r?.chapter, 300), type: r?.type,
+  const base = { className: cut(r?.className, 60), subject: cut(r?.subject, 120), chapter: cut(r?.chapter, 300), type: r?.type,
     counts: { easy: n(r?.counts?.easy), medium: n(r?.counts?.medium), hard: n(r?.counts?.hard) }, notes: cut(r?.notes, 1500) }
+  // several kinds at once: only known kinds, each with its own counts; the totals are their sum
+  const parts = (Array.isArray(r?.parts) ? r.parts : []).slice(0, 12)
+    .filter((p) => STYLE_BY_ID.has(String(p?.style)))
+    .map((p) => ({ style: String(p.style), counts: { easy: n(p.counts?.easy), medium: n(p.counts?.medium), hard: n(p.counts?.hard) } }))
+    .filter((p) => p.counts.easy + p.counts.medium + p.counts.hard > 0)
+  if (!parts.length) return base
+  const sum = (k: 'easy' | 'medium' | 'hard') => parts.reduce((a, p) => a + p.counts[k], 0)
+  return { ...base, type: STYLE_BY_ID.get(parts[0].style)!.base, parts, counts: { easy: sum('easy'), medium: sum('medium'), hard: sum('hard') } }
 }
 
 ai.post('/run', requireUser, async (req, res) => {

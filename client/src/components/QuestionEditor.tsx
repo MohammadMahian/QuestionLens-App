@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { ArrowUp, ArrowDown, Copy, Trash2, Merge, Plus, X, Wand2, CheckCircle2, Circle, Sigma } from 'lucide-react'
 import { DEFAULT_MARKS, Q_TYPES, type Difficulty, type Question, type QType, type QItem } from '../../../shared/types.ts'
 import { Badge, Button, IconButton, Input, Select, Textarea, cx } from './ui.tsx'
-import { typeLabel, diffLabel, DIFF_COLOR } from '../lib/labels.ts'
+import { typeLabel, qLabel, diffLabel, DIFF_COLOR } from '../lib/labels.ts'
 import { useT, useUi } from '../store/ui.ts'
 import { useAuth, isMixedSubject } from '../store/auth.ts'
 import { BN_LETTERS, uid } from '../lib/util.ts'
@@ -29,7 +29,7 @@ export function changeType(q: Question, type: QType): Question {
     items = []
   }
   const partSum = type === 'cq' ? items.reduce((s, i) => s + (i.marks ?? 0), 0) : 0
-  return { ...q, type, stem, items, marks: partSum || DEFAULT_MARKS[type], answer: type === 'mcq' ? '' : q.type === 'mcq' ? '' : q.answer }
+  return { ...q, type, style: undefined, stem, items, marks: partSum || DEFAULT_MARKS[type], answer: type === 'mcq' ? '' : q.type === 'mcq' ? '' : q.answer }
 }
 
 export function MetaFields({ meta, onChange, compact }: { meta: Question['meta']; onChange: (m: Question['meta']) => void; compact?: boolean }) {
@@ -81,6 +81,7 @@ export function QuestionEditor({ q, index, onChange, actions, aiBadge }: { q: Qu
         <Select aria-label={t('প্রশ্নের ধরন', 'Question type')} className="!h-8 !w-auto text-sm" value={q.type} onChange={(e) => onChange(changeType(q, e.target.value as QType))}>
           {Q_TYPES.map((ty) => <option key={ty} value={ty}>{typeLabel(ty, lang)}</option>)}
         </Select>
+        {q.style && <span className="rounded-md bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-700 dark:bg-brand-500/15 dark:text-brand-100">{qLabel(q, lang)}</span>}
         <label className="flex items-center gap-1 text-sm text-slate-500">
           {t('নম্বর', 'Marks')}
           <Input type="number" min={0} step={0.5} className="!h-8 w-16 text-sm" value={q.marks} onChange={(e) => set({ marks: Number(e.target.value) })} disabled={q.type === 'cq' && q.items.some((i) => i.marks)} />

@@ -6,7 +6,7 @@ import { Layers, Presentation, NotebookPen, BookOpen } from 'lucide-react'
 import { BoardCreate } from './BoardCreate.tsx'
 import { DocCreate } from './DocCreate.tsx'
 import { Sparkles, BookOpenText, ImagePlus, Trash2, Square, Wand2, FileText, Loader2 } from 'lucide-react'
-import { Q_TYPES, type Difficulty, type GenerateRequest, type Question } from '../../../shared/types.ts'
+import { type Difficulty, type GenerateRequest, type Question } from '../../../shared/types.ts'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { useAuth } from '../store/auth.ts'
 import { Badge, Button, Card, Confirm, Empty, Field, IconButton, Input, Modal, Segmented, Select, Textarea, toast, cx } from '../components/ui.tsx'
@@ -14,7 +14,7 @@ import { QuestionList, saveToBank } from '../components/QuestionList.tsx'
 import { usePaper, addToPaper, newPaperId } from '../store/paper.ts'
 import { keepOpenPaper } from './Paper.tsx'
 import { go } from '../App.tsx'
-import { typeLabel, diffLabel } from '../lib/labels.ts'
+import { diffLabel } from '../lib/labels.ts'
 import { loadFile, ACCEPT, MAX_PAGES } from '../lib/docs.ts'
 import { runAi, runAiLane, laneOf, aiToQuestions, lanes, pool, PARALLEL } from '../lib/ai.ts'
 import { api, errorText } from '../lib/api.ts'
@@ -23,6 +23,8 @@ import { recognize, stopOcr } from '../lib/ocr.ts'
 import { useProviders } from '../lib/ai.ts'
 import { AiProgressCard, useAiProgress } from '../components/AiProgress.tsx'
 import { uid } from '../lib/util.ts'
+import { KindPicker } from '../components/KindPicker.tsx'
+import { STYLE_BY_ID } from '../../../shared/qstyles.ts'
 
 interface CreateState {
   mode: 'topic' | 'analyze'
@@ -33,11 +35,15 @@ interface CreateState {
 }
 const useCreate = create<CreateState>()(persist((set) => ({
   mode: 'topic',
-  req: { className: '', subject: '', chapter: '', type: 'mcq', counts: { easy: 2, medium: 2, hard: 1 }, notes: '' },
+  req: { className: '', subject: '', chapter: '', type: 'mcq', counts: { easy: 2, medium: 2, hard: 1 }, notes: '', parts: [{ style: 'mcq', counts: { easy: 2, medium: 2, hard: 1 } }] },
   results: [],
   providerId: null,
   set: (p) => set(p),
-}), { name: 'questionlens-create' }))
+}), {
+  name: 'questionlens-create', version: 1,
+  // before v1 one type was asked at a time: it becomes the first kind
+  migrate: (old) => { const o = old as CreateState; const r = o.req; return { ...o, req: { ...r, parts: r.parts?.length ? r.parts : [{ style: r.type, counts: r.counts }] } } as CreateState },
+}))
 
 const ORDER: Record<string, number> = { easy: 0, medium: 1, hard: 2, '': 3 }
 
@@ -158,10 +164,16 @@ function SingleCreate() {
   const fileRef = useRef<HTMLInputElement>(null)
   const req = s.req
   const setReq = (p: Partial<GenerateRequest>) => s.set({ req: { ...req, ...p } })
-  const total = req.counts.easy + req.counts.medium + req.counts.hard
+  const parts = req.parts ?? []
+  const sumOf = (k: 'easy' | 'medium' | 'hard') => parts.reduce((a, p) => a + p.counts[k], 0)
+  const total = sumOf('easy') + sumOf('medium') + sumOf('hard')
+  /** what goes to the AI: every chosen kind with its counts; type and counts follow from them */
+  const fullReq = (): GenerateRequest => ({ ...req, type: STYLE_BY_ID.get(parts.find((p) => p.counts.easy + p.counts.medium + p.counts.hard)?.style ?? '')?.base ?? req.type,
+    counts: { easy: sumOf('easy'), medium: sumOf('medium'), hard: sumOf('hard') }, parts: parts.filter((p) => p.counts.easy + p.counts.medium + p.counts.hard > 0) })
   const chapters = tax.filter((x) => x.kind === 'chapter' && tax.find((y) => y.id === x.parentId)?.name === req.subject)
 
   const run = async () => {
+    if (!parts.length) return toast(t('অন্তত একটি প্রশ্নের ধরন বাছুন', 'Choose at least one question type'), 'error')
     if (!total) return toast(t('অন্তত একটি প্রশ্নের সংখ্যা দিন', 'Set at least one question count'), 'error')
     if (total > 40) return toast(t('একবারে সর্বোচ্চ ৪০টি প্রশ্ন বানানো যাবে', 'At most 40 questions at a time'), 'error')
     if (s.mode === 'analyze' && !pages.length && !docs.length) return toast(t('গাইড বা বইয়ের পাতার ছবি বা ফাইল দিন', 'Add photos or files of guide or book pages'), 'error')
@@ -197,7 +209,7 @@ function SingleCreate() {
         pc.step('prep', 'done', images ? t('লেখা ও ছবি দুটোই পাঠানো হবে', 'Text and images will be sent') : t('শুধু লেখা পাঠানো হবে', 'Only the text will be sent'))
       }
       pc.step('ai', 'active', t('AI-এর সাথে সংযোগ হচ্ছে…', 'Connecting to the AI…'))
-      const { result, provider } = await runAi({ task: analyze ? 'analyze' : 'generate', request: req, images, pageText, providerId: s.providerId, job: uid(), pages: analyze ? pages.length : 0 }, abort.current.signal, pc.onAi)
+      const { result, provider } = await runAi({ task: analyze ? 'analyze' : 'generate', request: fullReq(), images, pageText, providerId: s.providerId, job: uid(), pages: analyze ? pages.length : 0 }, abort.current.signal, pc.onAi)
       pc.step('arrange', 'active')
       const qs = aiToQuestions(result, { className: req.className, subject: req.subject, chapter: req.chapter }, { markAi: true, source: `AI: ${provider.name}` })
       qs.sort((a, b) => ORDER[a.meta.difficulty] - ORDER[b.meta.difficulty])
@@ -244,19 +256,26 @@ function SingleCreate() {
     nImg = Math.min(nImg, Math.max(pages.length ? 1 : 0, total - nText))
     if (nImg && nText && nImg + nText > total) nText = 0 // too few questions to split: the text rides with the pictures
     const n = nImg + nText
-    const parts: { id: string; pages: typeof pages; from: number; to: number; text: string; counts: GenerateRequest['counts'] }[] = Array.from({ length: nImg }, (_, i) => {
+    const chunks: { id: string; pages: typeof pages; from: number; to: number; text: string; counts: GenerateRequest['counts']; kinds: NonNullable<GenerateRequest['parts']> }[] = Array.from({ length: nImg }, (_, i) => {
       const from = Math.floor((i * pages.length) / nImg), to = Math.floor(((i + 1) * pages.length) / nImg)
-      return { id: `part${i}`, pages: pages.slice(from, to), from, to, text: '', counts: { easy: 0, medium: 0, hard: 0 } }
+      return { id: `part${i}`, pages: pages.slice(from, to), from, to, text: '', counts: { easy: 0, medium: 0, hard: 0 }, kinds: [] }
     })
-    if (nText) parts.push({ id: 'text', pages: [], from: 0, to: 0, text, counts: { easy: 0, medium: 0, hard: 0 } })
-    else if (text) { parts[0].text = text; text = '' }
+    if (nText) chunks.push({ id: 'text', pages: [], from: 0, to: 0, text, counts: { easy: 0, medium: 0, hard: 0 }, kinds: [] })
+    else if (text) { chunks[0].text = text; text = '' }
     // deal the questions out one by one so every part gets a fair share of each difficulty
     let deal = 0
-    for (const d of ['easy', 'medium', 'hard'] as const) for (let k = 0; k < req.counts[d]; k++) parts[deal++ % n].counts[d]++
-    const pageRange = (p: (typeof parts)[number]): string => (p.to - p.from > 1 ? `${uiNum(p.from + 1)}–${uiNum(p.to)}` : uiNum(p.from + 1))
-    const partTotal = (p: (typeof parts)[number]) => p.counts.easy + p.counts.medium + p.counts.hard
+    for (const p of parts) for (const d of ['easy', 'medium', 'hard'] as const) for (let k = 0; k < p.counts[d]; k++) {
+      const c = chunks[deal++ % n]
+      c.counts[d]++
+      let kind = c.kinds.find((x) => x.style === p.style)
+      if (!kind) c.kinds.push(kind = { style: p.style, counts: { easy: 0, medium: 0, hard: 0 } })
+      kind.counts[d]++
+    }
+    const parts2 = chunks.filter((c) => c.counts.easy + c.counts.medium + c.counts.hard > 0)
+    const pageRange = (p: (typeof parts2)[number]): string => (p.to - p.from > 1 ? `${uiNum(p.from + 1)}–${uiNum(p.to)}` : uiNum(p.from + 1))
+    const partTotal = (p: (typeof parts2)[number]) => p.counts.easy + p.counts.medium + p.counts.hard
     pc.start([
-      ...parts.map((p, i) => ({ id: p.id, label: !p.pages.length
+      ...parts2.map((p, i) => ({ id: p.id, label: !p.pages.length
         ? t(`লেখার ফাইল (${uiNum(docs.length)}টি): ${uiNum(partTotal(p))}টি প্রশ্ন`, `Text files (${docs.length}): ${partTotal(p)} questions`)
         : n > 1
         ? t(`অংশ ${uiNum(i + 1)} (পাতা ${pageRange(p)}): ${uiNum(partTotal(p))}টি প্রশ্ন`, `Part ${i + 1} (page ${p.from + 1}${p.to - p.from > 1 ? `–${p.to}` : ''}): ${partTotal(p)} questions`)
@@ -266,16 +285,16 @@ function SingleCreate() {
     if (n > 1) pc.log(t(`${uiNum(n)}টি অংশ একসাথে চলছে, ${uiNum(ids.length)}টি মডেলে ভাগ করে`, `${n} parts running at once, shared between ${ids.length} models`))
     let ok = false
     try {
-      const results = await pool(parts, PARALLEL, async (p, _i, w) => {
+      const results = await pool(parts2, PARALLEL, async (p, _i, w) => {
         pc.step(p.id, 'active', p.pages.length ? t('ছবি প্রস্তুত হচ্ছে…', 'Preparing the images…') : undefined)
         const images = await Promise.all(p.pages.map(async (pg) => canvasToDataUrl(await prepareImage(pg.file, { rotation: 0, crop: null, enhance: false, maxSide: 1600 }), 0.8)))
         if (signal.aborted) throw new DOMException('stopped', 'AbortError')
-        const { result, provider } = await runAiLane({ task: 'analyze', request: { ...req, counts: p.counts }, images, ...(p.text ? { pageText: p.text } : {}), job, jobPages: pages.length }, ids, laneOf(w, ids), signal, pc.onAiFor(p.id), 45_000)
+        const { result, provider } = await runAiLane({ task: 'analyze', request: { ...fullReq(), counts: p.counts, parts: p.kinds }, images, ...(p.text ? { pageText: p.text } : {}), job, jobPages: pages.length }, ids, laneOf(w, ids), signal, pc.onAiFor(p.id), 45_000)
         return aiToQuestions(result, { className: req.className, subject: req.subject, chapter: req.chapter }, { markAi: true, source: `AI: ${provider.name}` })
       })
       if (signal.aborted) throw new DOMException('stopped', 'AbortError')
       const failed = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[]
-      for (const [i, r] of results.entries()) if (r.status === 'rejected') pc.step(parts[i].id, 'fail', errorText(r.reason, lang))
+      for (const [i, r] of results.entries()) if (r.status === 'rejected') pc.step(parts2[i].id, 'fail', errorText(r.reason, lang))
       if (failed.length === results.length) throw failed[0].reason
       pc.step('arrange', 'active')
       const qs = results.flatMap((r) => (r.status === 'fulfilled' ? r.value : []))
@@ -335,13 +354,6 @@ function SingleCreate() {
     s.set({ results: [...others, ...qs].sort((a, b) => ORDER[a.meta.difficulty] - ORDER[b.meta.difficulty]) })
   }
 
-  const countBox = (k: 'easy' | 'medium' | 'hard', color: string) => (
-    <label className={cx('flex flex-col gap-1 rounded-xl border p-3', color)}>
-      <span className="text-sm font-semibold">{diffLabel(k, lang)}</span>
-      <Input type="number" min={0} max={40} value={req.counts[k]} onChange={(e) => setReq({ counts: { ...req.counts, [k]: Math.max(0, Number(e.target.value) || 0) } })} aria-label={diffLabel(k, lang)} />
-    </label>
-  )
-
   return (
     <div className="space-y-5">
       <div className="grid gap-5 lg:grid-cols-[400px_minmax(0,1fr)]">
@@ -399,20 +411,7 @@ function SingleCreate() {
             <Field label={t('অধ্যায় / টপিক', 'Chapter / topic')}>{(id) => (
               <><Input id={id} list="create-ch" value={req.chapter} onChange={(e) => setReq({ chapter: e.target.value })} placeholder={t('যেমন: বীজগাণিতিক রাশি', 'e.g. Algebraic expressions')} />
                 <datalist id="create-ch">{chapters.map((c) => <option key={c.id} value={c.name} />)}</datalist></>)}</Field>
-            <Field label={t('প্রশ্নের ধরন', 'Question type')}>{(id) => (
-              <Select id={id} value={req.type} onChange={(e) => setReq({ type: e.target.value as GenerateRequest['type'] })}>
-                {Q_TYPES.map((ty) => <option key={ty} value={ty}>{typeLabel(ty, lang)}</option>)}
-              </Select>)}</Field>
-
-            <div className="space-y-1.5">
-              <p className="text-sm font-medium">{t('কোন মানের কয়টি প্রশ্ন', 'How many of each level')}</p>
-              <div className="grid grid-cols-3 gap-2">
-                {countBox('easy', 'border-emerald-200 bg-emerald-50/60 dark:border-emerald-500/30 dark:bg-emerald-500/5')}
-                {countBox('medium', 'border-amber-200 bg-amber-50/60 dark:border-amber-500/30 dark:bg-amber-500/5')}
-                {countBox('hard', 'border-red-200 bg-red-50/60 dark:border-red-500/30 dark:bg-red-500/5')}
-              </div>
-              <p className="text-xs text-slate-500">{t(`মোট ${uiNum(total)}টি`, `${total} in total`)}</p>
-            </div>
+            <KindPicker parts={parts} subject={req.subject} onChange={(p) => setReq({ parts: p })} />
             <Field label={t('অতিরিক্ত নির্দেশনা', 'Extra instructions')}>{(id) => (
               <Textarea id={id} value={req.notes} onChange={(e) => setReq({ notes: e.target.value })} placeholder={t('যেমন: উদ্দীপকে গ্রামের প্রেক্ষাপট দাও', 'e.g. Use a village setting in the stimulus')} />)}</Field>
             {providers.length > 1 && (
