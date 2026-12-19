@@ -30,7 +30,7 @@ export async function sendMail(to: string, subject: string, text: string, html: 
   await t.sendMail({
     from, to, subject, text, html,
     // the logo travels inside the mail, so it shows without loading outside pictures
-    attachments: html.includes('cid:ql-logo') && LOGO ? [{ filename: 'logo.png', content: LOGO, cid: 'ql-logo' }] : [],
+    attachments: html.includes('cid:ql-logo') && LOGO ? [{ filename: 'logo.png', content: LOGO, cid: 'ql-logo', contentDisposition: 'inline' as const }] : [],
     // automatic mail: tells mail programs not to send "out of office" replies back
     headers: { 'Auto-Submitted': 'auto-generated', 'X-Auto-Response-Suppress': 'All' },
   })
@@ -101,8 +101,9 @@ This is an automated email — please do not reply.<br>এটি একটি �
 </td></tr>
 </table></td></tr></table></body></html>`
   const words = (w: Words, lang: 'en' | 'bn') => [w.title, '', w.greeting, '', ...w.lines, ...(w.expiry ? ['', w.expiry] : []), '', `${w.safety} ${never(lang)}`]
-  const text = [...words(m.en, 'en').slice(0, -2), ...(m.code ? ['', `Code / কোড: ${m.code}`] : []), ...(m.button ? ['', `${m.button.label}: ${m.button.url}`] : []),
-    '', ...words(m.en, 'en').slice(-1), '', '— — —', '', ...words(m.bn, 'bn'), '', 'Thanks · ধন্যবাদ,', `The ${b} Team`,
+  const en = m.en
+  const text = [en.title, '', en.greeting, '', ...en.lines, ...(m.code ? ['', `Code / কোড: ${m.code}`] : []), ...(m.button ? ['', `${m.button.label}: ${m.button.url}`] : []),
+    ...(en.expiry ? ['', en.expiry] : []), '', `${en.safety} ${never('en')}`, '', '— — —', '', ...words(m.bn, 'bn'), '', 'Thanks · ধন্যবাদ,', `The ${b} Team`,
     '', '—', 'This is an automated email — please do not reply. / এটি একটি স্বয়ংক্রিয় ইমেইল — এর উত্তর দেবেন না।', ...(url ? [url] : [])].join('\n')
   return { text, html }
 }
