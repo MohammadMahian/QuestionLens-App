@@ -1,0 +1,184 @@
+// Builds the instructions for every AI call from the stored memory, so the
+// "way of working" lives in the database and not inside any one model.
+import { db } from '../db.ts'
+import type { AiTask, DocRequest, GenerateRequest, ImproveAction, Question } from '../../shared/types.ts'
+
+interface Ctx { subject?: string; className?: string; type?: string }
+
+const OUTPUT_RULES = `আউটপুট শুধু JSON, নির্দিষ্ট স্কিমা অনুযায়ী।
+- type: mcq | cq | short | broad | fill | tf
+- MCQ: stem এ প্রশ্ন, options এ অপশনগুলো (ক/খ/গ/ঘ লেবেল ছাড়া)। সঠিক উত্তর জানা থাকলে answer_index (0 থেকে শুরু)।
+- CQ: উদ্দীপক stem এ, অংশগুলো parts এ (লেবেল ছাড়া), প্রতিটির marks।
+- fill: শূন্যস্থান ______ দিয়ে লিখবে।
+- প্রশ্ন নম্বর ও লেবেল বাদ দেবে।
+- difficulty: easy | medium | hard (না জানলে "")।
+- continues_previous শুধু পাতার শুরুতে আগের পাতার প্রশ্নের বাকি অংশ হলে true।
+- হেডার, নির্দেশনা ইত্যাদি other_text এ।
+- figure: প্রশ্নে চিত্র (জ্যামিতি, গ্রাফ, বর্তনী, যন্ত্র, চিত্রভিত্তিক উদ্দীপক) লাগলে এখানে একটি SVG দেবে, না লাগলে ""।`
+
+// Board question format and language, for every task that writes questions.
+const BOARD_RULES = `বোর্ড প্রশ্নের ফরমেট ও ভাষা (অবশ্যই মানবে):
+ভাষা:
+- শুদ্ধ প্রমিত বাংলা, বাংলাদেশের পাঠ্যবইয়ের মতো। বানান নির্ভুল রাখবে; অর্থহীন, ভাঙা বা বানানো শব্দ লিখবে না।
+- সাধু ও চলিত মেশাবে না। নির্দেশ-ক্রিয়া বোর্ডের মতো: "লেখ", "কর", "ব্যাখ্যা কর", "বিশ্লেষণ কর", "মূল্যায়ন কর"।
+- নাম ও স্থান বাংলাদেশি ও সঠিক বানানে (যেমন সিলেট, রাজশাহী, রহিম, নীলা)।
+- পাঠ্যবইয়ের পরিভাষা ব্যবহার করবে; ইংরেজি শব্দ শুধু যেখানে পাঠ্যবইয়েও ইংরেজি থাকে।
+বহুনির্বাচনি (mcq):
+- ঠিক ৪টি অপশন, একটিমাত্র সঠিক উত্তর; answer_index অবশ্যই দেবে। অপশনগুলো ছোট, একই ধরনের ও বিশ্বাসযোগ্য।
+- তিন ধরনের প্রশ্ন মিশিয়ে দেবে: সাধারণ; বহুপদী সমাপ্তিসূচক; অভিন্ন তথ্যভিত্তিক।
+- বহুপদী সমাপ্তিসূচক: stem এ প্রথম লাইন, তারপর আলাদা লাইনে "i. …", "ii. …", "iii. …", শেষ লাইনে "নিচের কোনটি সঠিক?"; অপশন: "i ও ii", "i ও iii", "ii ও iii", "i, ii ও iii"।
+সৃজনশীল (cq):
+- stem এ শুধু উদ্দীপক: ২–৫ বাক্যের নতুন বাস্তব প্রসঙ্গ (ঘটনা, তথ্য, চিত্রের বর্ণনা বা সমীকরণ)। উদ্দীপকে প্রশ্ন থাকবে না।
+- parts এ ঠিক ৪টি অংশ (লেবেল ছাড়া): জ্ঞানমূলক (১ নম্বর, যেমন "… কাকে বলে?"), অনুধাবনমূলক (২, "… ব্যাখ্যা কর।"), প্রয়োগমূলক (৩, উদ্দীপকের তথ্য ব্যবহার করে), উচ্চতর দক্ষতামূলক (৪, "… বিশ্লেষণ কর।"/"… মূল্যায়ন কর।")।
+- গণিত ও উচ্চতর গণিতের সৃজনশীলে ৩টি অংশ: ২, ৪, ৪ নম্বর; উদ্দীপক একটি তথ্য বা সমীকরণ।
+- গ ও ঘ অংশ অবশ্যই উদ্দীপকের সাথে যুক্ত থাকবে ("উদ্দীপকের …")।
+অন্যান্য:
+- সংক্ষিপ্ত প্রশ্ন এক বাক্যের; শূন্যস্থানে ______; সত্য/মিথ্যায় একটি বিবৃতি।
+- শূন্যস্থান পূরণে options খালি রাখবে ([]), সঠিক শব্দ শুধু answer এ। কখনো একই অপশন বারবার দেবে না।
+- সত্য/মিথ্যায় options ["সত্য","মিথ্যা"] (ইংরেজি বিষয়ে ["True","False"]) আর answer_index দেবে।
+- সৃজনশীল, সংক্ষিপ্ত ও রচনামূলকে answer এ আসল উত্তর লিখবে (সৃজনশীলে ক, খ, গ, ঘ অংশের সংক্ষিপ্ত উত্তর আলাদা করে); "প্রযোজ্য", "নিজে লেখ" ধরনের ফাঁকা কথা লিখবে না।
+- বহুপদী সমাপ্তিসূচকে প্রতিটি i, ii, iii আলাদাভাবে যাচাই করে তবেই সঠিক অপশন বাছবে।
+- ঘাত লিখবে ², ³ দিয়ে (x², a³), ^ চিহ্ন দেবে না। ভগ্নাংশ 3/4 বা {x+1}/{x-1} আকারে।
+- বর্গমূল √ চিহ্নে লিখবে (√3, √(x+1)); sqrt লিখবে না।
+- answer প্রশ্নের ভাষাতেই লিখবে: বাংলা প্রশ্নের উত্তর বাংলায়, বাংলা অঙ্কে (যেমন ১১টি, ১০ এপ্রিল ১৯৭১)।
+- প্রতিটি তথ্য, সংখ্যা ও উত্তর নিজে হিসাব করে যাচাই করবে; ভুল উত্তর দেবে না।
+চিত্র (figure):
+- প্রশ্নে "চিত্রে", "চিত্রটি লক্ষ কর", ত্রিভুজ/বৃত্ত/চতুর্ভুজ, গ্রাফ, বর্তনী, আলোর প্রতিফলন ইত্যাদি থাকলে figure এ চিত্রটি SVG দিয়ে আঁকবে; প্রশ্নের লেখায় চিত্রের তথ্য (বিন্দুর নাম, মাপ) মিলিয়ে রাখবে।
+- SVG নিয়ম: <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 220">; শুধু line, polyline, polygon, circle, ellipse, rect, path, text ব্যবহার করবে; stroke="black" fill="none" stroke-width="1.5"; লেখা font-size="14" fill="black"।
+- বিন্দুর নাম ইংরেজি বড় হাতের অক্ষরে (A, B, C, O, P), মাপ সংখ্যায় (5 cm, 60°)। চিত্র নির্ভুল ও প্রশ্নের সাথে সঙ্গতিপূর্ণ হবে; কোণ ও দৈর্ঘ্যের অনুপাত বাস্তবসম্মত।
+- স্থানাঙ্ক হিসাব করে বসাবে: বৃত্তের উপরের বিন্দু ও জ্যা-এর প্রান্ত ঠিক বৃত্তের উপর পড়বে, মধ্যবিন্দু ঠিক মাঝখানে, লম্ব সত্যিই লম্ব। প্রশ্নে যত বিন্দুর নাম আছে (মধ্যবিন্দু, ছেদবিন্দু, কেন্দ্র) সবগুলো চিত্রে চিহ্নিত করবে।
+- প্রতিটি রেখায় stroke="black" দেবে; গ্রাফে অক্ষ, অক্ষের নাম ও গুরুত্বপূর্ণ মান লিখবে।
+- চিত্র না লাগলে figure "" দেবে; অকারণে চিত্র দেবে না।
+আরবি:
+- আরবি বিষয়ে (আরবি ১ম/২য় পত্র, কুরআন মাজিদ ও তাজবিদ, হাদিস, ফিকহ) আরবি অংশ শুদ্ধ আরবি হরফে হরকতসহ লিখবে; প্রশ্নের নির্দেশনা বিষয়ের প্রথা অনুযায়ী আরবি বা বাংলায়।`
+
+function isMixed(subject?: string): boolean {
+  if (!subject) return false
+  const row = db.prepare("SELECT mixed FROM taxonomy WHERE kind = 'subject' AND name = ?").get(subject) as { mixed: number } | undefined
+  return !!row?.mixed
+}
+
+function rulesFor(ctx: Ctx): string[] {
+  const rows = db.prepare('SELECT scope_kind, scope_value, text FROM memory_rules WHERE enabled = 1 ORDER BY id').all() as { scope_kind: string; scope_value: string; text: string }[]
+  return rows.filter((r) =>
+    r.scope_kind === 'global' ||
+    (r.scope_kind === 'subject' && r.scope_value === ctx.subject) ||
+    (r.scope_kind === 'class' && r.scope_value === ctx.className) ||
+    (r.scope_kind === 'type' && r.scope_value === ctx.type),
+  ).map((r) => r.text)
+}
+
+function examplesFor(ctx: Ctx, limit = 4): string[] {
+  const rows = db.prepare(
+    `SELECT question, note FROM memory_examples
+     ORDER BY (subject = ?) DESC, (type = ?) DESC, id DESC LIMIT ?`,
+  ).all(ctx.subject ?? '', ctx.type ?? '', limit) as { question: string; note: string }[]
+  return rows.map((r) => {
+    const q = JSON.parse(r.question) as Question
+    return JSON.stringify({ type: q.type, stem: q.stem, items: q.items.map((i) => i.text), answer: q.answer }) + (r.note ? `\nনোট: ${r.note}` : '')
+  })
+}
+
+function correctionsFor(ctx: Ctx, limit = 6): string[] {
+  const rows = db.prepare(
+    `SELECT before, after, note FROM memory_corrections WHERE status = 'kept'
+     ORDER BY (subject = ?) DESC, (type = ?) DESC, id DESC LIMIT ?`,
+  ).all(ctx.subject ?? '', ctx.type ?? '', limit) as { before: string; after: string; note: string }[]
+  return rows.map((r) => {
+    const b = JSON.parse(r.before) as Question, a = JSON.parse(r.after) as Question
+    const show = (q: Question) => [q.stem, ...q.items.map((i) => i.text)].join(' | ')
+    return `আগে: ${show(b)}\nশিক্ষক ঠিক করেছেন: ${show(a)}${r.note ? `\nকারণ: ${r.note}` : ''}`
+  })
+}
+
+const TASK_INTRO: Record<AiTask, string> = {
+  extract: 'তুমি বাংলাদেশের শিক্ষকদের সহকারী। ছবি বা লেখা থেকে প্রশ্নগুলো হুবহু পড়ে আলাদা করবে। শব্দ বদলাবে না, অনুবাদ করবে না, নতুন কিছু যোগ করবে না। উত্তর ছাপা থাকলেই শুধু answer দেবে।',
+  generate: 'তুমি বাংলাদেশের অভিজ্ঞ প্রশ্নকর্তা। পাঠ্যবই ও বোর্ড প্রশ্নের ধরন অনুযায়ী নতুন, মৌলিক ও নির্ভুল প্রশ্ন তৈরি করবে, সঠিক উত্তরসহ।',
+  analyze: 'তুমি বাংলাদেশের অভিজ্ঞ প্রশ্নকর্তা। দেওয়া গাইড বা বইয়ের পাতা মন দিয়ে পড়ে বিষয়বস্তু, অধ্যায়, প্রশ্নের ধরন ও স্টাইল বুঝবে। তারপর ঠিক সেই পাতার বিষয়বস্তু (সংজ্ঞা, তথ্য, সূত্র, উদাহরণ) থেকেই নতুন প্রশ্ন তৈরি করবে — পাতার বাইরের অন্য অধ্যায় বা বিষয় থেকে প্রশ্ন দেবে না। পাতার প্রশ্ন হুবহু কপি করবে না; প্রসঙ্গ, নাম ও সংখ্যা বদলে নতুন প্রশ্ন বানাবে, সঠিক উত্তরসহ।',
+  improve: 'তুমি বাংলাদেশের অভিজ্ঞ প্রশ্নকর্তা। দেওয়া প্রশ্নটি নির্দেশ অনুযায়ী উন্নত করবে।',
+  slides: 'তুমি বাংলাদেশের অভিজ্ঞ শিক্ষক। শ্রেণিকক্ষে দেখানোর জন্য পাঠ্যবই অনুযায়ী নির্ভুল ও সহজ ভাষার প্রেজেন্টেশন স্লাইড লিখবে।',
+  assignment: 'তুমি বাংলাদেশের অভিজ্ঞ শিক্ষক। মাধ্যমিক ও উচ্চ মাধ্যমিকের অ্যাসাইনমেন্টের প্রচলিত কাঠামো অনুযায়ী পাঠ্যবইভিত্তিক নির্ভুল, মৌলিক অ্যাসাইনমেন্ট লিখবে।',
+}
+
+const DOC_RULES = `আউটপুট শুধু JSON: title, subtitle, sections (প্রতিটিতে heading, points, text, notes), other_text।
+ভাষা: শুদ্ধ প্রমিত বাংলা (ইংরেজি বিষয় হলে ইংরেজি), পাঠ্যবইয়ের পরিভাষা; তথ্য, সাল, সংখ্যা ও সূত্র নির্ভুল ও যাচাই করা।
+ঘাত ², ³ দিয়ে; বর্গমূল √ দিয়ে; ভগ্নাংশ 3/4 আকারে।`
+
+const SLIDE_RULES = `স্লাইডের নিয়ম:
+- sections এর প্রতিটি উপাদান একটি স্লাইড। প্রথম স্লাইড শিরোনাম নয় — শিরোনাম title ও subtitle এ দেবে (subtitle এ শ্রেণি ও বিষয়)।
+- প্রতিটি স্লাইডে heading ছোট (সর্বোচ্চ ৮ শব্দ); points এ ৩–৫টি ছোট বুলেট (প্রতিটি সর্বোচ্চ ১৫ শব্দ); text সাধারণত ""; notes এ শিক্ষকের বলার কথা ২–৩ বাক্যে।
+- ক্রম: পাঠ পরিচিতি ও শিখনফল → মূল ধারণা → উদাহরণ/চিত্রের বর্ণনা → বাস্তব জীবনে প্রয়োগ → সারসংক্ষেপ → মূল্যায়ন (৩–৪টি প্রশ্ন) → বাড়ির কাজ।`
+
+const ASSIGNMENT_RULES = `অ্যাসাইনমেন্টের নিয়ম:
+- title এ অ্যাসাইনমেন্টের শিরোনাম; subtitle এ শ্রেণি, বিষয় ও অধ্যায়।
+- sections এর ক্রম: "অ্যাসাইনমেন্ট/নির্ধারিত কাজ" (শিক্ষার্থীদের জন্য কাজের বিবরণ text এ), "শিখনফল" (points), "নির্দেশনা (সংকেত)" (points), তারপর উত্তরের মূল অংশগুলো (ভূমিকা, বিষয়ভিত্তিক অনুচ্ছেদ, প্রয়োজনে সারণির তথ্য points এ, উপসংহার), শেষে "মূল্যায়ন রুব্রিক" (points এ নির্দেশক ও নম্বর, যেমন "তথ্যের নির্ভুলতা — ৪")।
+- উত্তরের অংশে text এ পূর্ণ অনুচ্ছেদ লিখবে, ছাত্রছাত্রীর হাতে লেখার মতো স্বাভাবিক ভাষায়; notes "" রাখবে।`
+
+
+export function buildSystem(task: AiTask, ctx: Ctx): string {
+  if (task === 'slides' || task === 'assignment') {
+    const rules = rulesFor({ ...ctx, type: task })
+    return [TASK_INTRO[task], DOC_RULES, task === 'slides' ? SLIDE_RULES : ASSIGNMENT_RULES,
+      ...(rules.length ? ['কাজের নিয়ম (সবসময় মানবে):\n' + rules.map((r, i) => `${i + 1}. ${r}`).join('\n')] : [])].join('\n\n')
+  }
+  const parts = [TASK_INTRO[task], OUTPUT_RULES]
+  if (task !== 'extract') {
+    parts.push(BOARD_RULES)
+    const rules = rulesFor(ctx)
+    if (isMixed(ctx.subject)) rules.push(`"${ctx.subject}" মিশ্র ফরমেটের বিষয়: সমীকরণ, রাশি, চলক, একক ও সূত্রের ভেতরের সংখ্যা ইংরেজিতে লিখবে; বাক্যের বাকি অংশ বাংলায়।`)
+    if (rules.length) parts.push('কাজের নিয়ম (সবসময় মানবে):\n' + rules.map((r, i) => `${i + 1}. ${r}`).join('\n'))
+    const ex = examplesFor(ctx)
+    if (ex.length) parts.push('নমুনা প্রশ্ন (এই মান ও স্টাইল অনুসরণ করবে):\n' + ex.join('\n---\n'))
+    const corr = correctionsFor(ctx)
+    if (corr.length) parts.push('আগের সংশোধন থেকে শেখা (একই ভুল আর করবে না):\n' + corr.join('\n---\n'))
+  }
+  return parts.join('\n\n')
+}
+
+const LEVEL = { easy: 'সহজ', medium: 'মধ্যম', hard: 'কঠিন' } as const
+const TYPE_BN: Record<string, string> = { mcq: 'বহুনির্বাচনি', cq: 'সৃজনশীল', short: 'সংক্ষিপ্ত', broad: 'রচনামূলক', fill: 'শূন্যস্থান পূরণ', tf: 'সত্য/মিথ্যা' }
+
+export function countsText(r: GenerateRequest): string {
+  return (Object.keys(LEVEL) as (keyof typeof LEVEL)[])
+    .filter((k) => r.counts[k] > 0)
+    .map((k) => `${LEVEL[k]} (difficulty: "${k}") ${r.counts[k]}টি`)
+    .join(', ')
+}
+
+export function generateText(r: GenerateRequest): string {
+  return [
+    `শ্রেণি: ${r.className || 'উল্লেখ নেই'}`,
+    `বিষয়: ${r.subject || 'উল্লেখ নেই'}`,
+    `অধ্যায়/টপিক: ${r.chapter || 'যেকোনো'}`,
+    `প্রশ্নের ধরন: ${TYPE_BN[r.type] ?? r.type} (type: "${r.type}")`,
+    `কয়টি: ${countsText(r)} — প্রতিটি প্রশ্নে difficulty ঠিকমতো দেবে।`,
+    r.notes ? `অতিরিক্ত নির্দেশনা: ${r.notes}` : '',
+  ].filter(Boolean).join('\n')
+}
+
+export function analyzeText(r: GenerateRequest, pageText: string, withImages: boolean): string {
+  const lines = ['নিচের গাইড/বইয়ের পাতা বিশ্লেষণ করে চাহিদা অনুযায়ী নতুন প্রশ্ন বানাও। পাতার বিষয়বস্তুই প্রধান: শ্রেণি, বিষয় বা অধ্যায় নিচে ফাঁকা থাকলে বা পাতার সাথে না মিললে পাতা যা বলে সেটাই মানবে।']
+  if (pageText) lines.push(`পাতার লেখা (অফলাইন OCR দিয়ে পড়া — কিছু অক্ষর ভুল বা ভাঙা থাকতে পারে, বিশেষ করে সূত্র ও সমীকরণে; প্রসঙ্গ বুঝে ঠিক করে নেবে${withImages ? ', দরকারে সংযুক্ত ছবি দেখবে' : ''}):\n"""\n${pageText}\n"""`)
+  lines.push(generateText(r))
+  return lines.join('\n\n')
+}
+
+export function improveText(q: Question, action: ImproveAction, note: string): string {
+  const what = {
+    similar: 'এই প্রশ্নের মতো একই মান ও ধরনের ৩টি নতুন প্রশ্ন বানাও (সংখ্যা ও প্রসঙ্গ বদলে)।',
+    answer: 'এই প্রশ্নের সঠিক উত্তর দাও। প্রশ্নের লেখা বদলাবে না; MCQ হলে answer_index, অন্য হলে answer এ সংক্ষিপ্ত উত্তর।',
+    fix: 'এই প্রশ্নের ভাষা, বানান, তথ্য ও ফরমেটের ভুল ঠিক করো। অর্থ বদলাবে না। একটিই প্রশ্ন ফেরত দাও।',
+  }[action]
+  const payload = { type: q.type, stem: q.stem, items: q.items.map((i) => ({ text: i.text, marks: i.marks ?? null })), answer: q.answer, marks: q.marks }
+  return `${what}${note ? `\nঅতিরিক্ত: ${note}` : ''}\n\nপ্রশ্ন:\n${JSON.stringify(payload)}`
+}
+
+export function docText(r: DocRequest): string {
+  return [
+    `শ্রেণি: ${r.className || 'উল্লেখ নেই'}`,
+    `বিষয়: ${r.subject || 'উল্লেখ নেই'}`,
+    `টপিক: ${r.topic}`,
+    r.kind === 'slides' ? `স্লাইড সংখ্যা: ${r.count}টি (sections এ ঠিক ${r.count}টি)` : `দৈর্ঘ্য: প্রায় ${r.count} পৃষ্ঠা`,
+    r.notes ? `অতিরিক্ত নির্দেশনা: ${r.notes}` : '',
+  ].filter(Boolean).join('\n')
+}

@@ -1,0 +1,15 @@
+node_modules/
+dist/
+data/
+client/public/tesseract/
+*.log
+.env
+# local tooling and build state
+.claude/
+tsconfig.tsbuildinfo
+*.db
+*.db-*
+copy.env
+# SutonnyMJ is a licensed font: keep your own copy at client/public/fonts/SutonnyMJ.ttf
+SutonnyMJ.ttf
+research/

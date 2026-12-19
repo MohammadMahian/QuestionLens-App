@@ -1,0 +1,159 @@
+// One interface over Claude, OpenAI, Gemini and any OpenAI-compatible API.
+// Memory and instructions are built elsewhere (prompt.ts) and passed in as `system`,
+// so every model gets the same rules.
+import { AI_SCHEMA, DOC_SCHEMA, type ProviderKind } from '../../shared/types.ts'
+
+export interface ProviderConfig { kind: ProviderKind; baseUrl: string; apiKey: string; model: string }
+export interface AiImage { mediaType: string; base64: string }
+/** reasoning: how long the model may "think" before answering (OpenRouter only). 'off' is fastest. */
+/** doc: the answer is a document (slides, assignment) instead of questions */
+export interface AiCall { system: string; text: string; images: AiImage[]; signal?: AbortSignal; reasoning?: 'off' | 'low' | 'default'; doc?: boolean }
+export interface AiOutput { json: unknown; tokensIn: number; tokensOut: number }
+
+export class AiError extends Error {
+  code: string
+  constructor(code: string, message: string) { super(message); this.code = code }
+}
+
+function parseJson(text: string): unknown {
+  const t = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '')
+  try { return JSON.parse(t) } catch {
+    const s = t.indexOf('{'), e = t.lastIndexOf('}')
+    if (s >= 0 && e > s) return JSON.parse(t.slice(s, e + 1))
+    throw new AiError('bad_output', 'AI থেকে সঠিক JSON আসেনি')
+  }
+}
+
+function mapError(err: unknown): AiError {
+  if (err instanceof AiError) return err
+  const e = err as { status?: number; name?: string; message?: string; code?: string }
+  if (e?.name === 'AbortError' || e?.name === 'APIUserAbortError') return new AiError('aborted', 'থামানো হয়েছে')
+  const s = e?.status
+  if (s === 401) return new AiError('auth', 'API key সঠিক নয়')
+  if (s === 403) return new AiError('permission', 'এই key দিয়ে মডেলটি ব্যবহারের অনুমতি নেই')
+  if (s === 404) return new AiError('model', 'মডেল খুঁজে পাওয়া যায়নি — মডেলের নাম যাচাই করুন')
+  if (s === 429) return new AiError('rate_limit', 'অনেক বেশি অনুরোধ — কিছুক্ষণ পরে চেষ্টা করুন')
+  if (s === 400) return new AiError('bad_request', `অনুরোধে সমস্যা: ${e.message ?? ''}`)
+  if (s && s >= 500) return new AiError('server', 'AI সার্ভারে সমস্যা — পরে চেষ্টা করুন')
+  return new AiError('connection', `AI সার্ভারে সংযোগ হয়নি: ${e?.message ?? ''}`)
+}
+
+// Busy or flaky servers (free tiers, proxies) often succeed on a later try.
+const RETRYABLE = new Set(['rate_limit', 'server', 'connection', 'bad_output'])
+const RETRY_DELAYS: number[] = [] // no waiting on a busy model: the /ai/run route switches to the next one at once
+
+export async function callAi(p: ProviderConfig, c: AiCall): Promise<AiOutput> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      if (p.kind === 'anthropic') return await callAnthropic(p, c)
+      if (p.kind === 'gemini') return await callGemini(p, c)
+      return await callOpenAi(p, c)
+    } catch (err) {
+      const e = mapError(err)
+      if (!RETRYABLE.has(e.code) || attempt >= RETRY_DELAYS.length || c.signal?.aborted) throw e
+      await new Promise((r) => setTimeout(r, RETRY_DELAYS[attempt]))
+      if (c.signal?.aborted) throw new AiError('aborted', 'থামানো হয়েছে')
+    }
+  }
+}
+
+async function callAnthropic(p: ProviderConfig, c: AiCall): Promise<AiOutput> {
+  const { default: Anthropic } = await import('@anthropic-ai/sdk')
+  const client = new Anthropic({ apiKey: p.apiKey, ...(p.baseUrl ? { baseURL: p.baseUrl } : {}) })
+  const content = [
+    ...c.images.map((im) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: im.mediaType as 'image/jpeg', data: im.base64 } })),
+    { type: 'text' as const, text: c.text },
+  ]
+  const stream = client.messages.stream({
+    model: p.model,
+    max_tokens: 16000,
+    system: c.system,
+    messages: [{ role: 'user', content }],
+    output_config: { format: { type: 'json_schema', schema: c.doc ? DOC_SCHEMA : AI_SCHEMA } },
+  } as Parameters<typeof client.messages.stream>[0], { signal: c.signal })
+  const msg = await stream.finalMessage()
+  if (msg.stop_reason === 'refusal') throw new AiError('refusal', 'AI অনুরোধটি প্রত্যাখ্যান করেছে')
+  if (msg.stop_reason === 'max_tokens') throw new AiError('max_tokens', 'উত্তর অনেক বড় হয়ে গেছে — কম পাতা বা কম প্রশ্ন দিয়ে আবার চেষ্টা করুন')
+  const text = msg.content.map((b) => (b.type === 'text' ? b.text : '')).join('')
+  return { json: parseJson(text), tokensIn: msg.usage.input_tokens, tokensOut: msg.usage.output_tokens }
+}
+
+async function callOpenAi(p: ProviderConfig, c: AiCall): Promise<AiOutput> {
+  const { default: OpenAI } = await import('openai')
+  // maxRetries 0: retries and model switching are handled by callAi and the /ai/run route
+  const client = new OpenAI({ apiKey: p.apiKey || 'none', maxRetries: 0, ...(p.baseUrl ? { baseURL: p.baseUrl } : {}) })
+  const content = [
+    { type: 'text' as const, text: c.text },
+    ...c.images.map((im) => ({ type: 'image_url' as const, image_url: { url: `data:${im.mediaType};base64,${im.base64}` } })),
+  ]
+  const messages = [
+    { role: 'system' as const, content: c.system },
+    { role: 'user' as const, content: c.images.length ? content : c.text },
+  ]
+  // without max_tokens some servers use a small default and cut the JSON off mid-way
+  const r = c.reasoning ?? 'off'
+  const think = /openrouter\.ai/.test(p.baseUrl) && r !== 'default' ? { reasoning: r === 'off' ? { enabled: false } : { effort: 'low' } } : {}
+  const base = { model: p.model, messages, max_tokens: 16000, ...think }
+  let res
+  try {
+    res = await client.chat.completions.create({
+      ...base,
+      response_format: { type: 'json_schema', json_schema: { name: c.doc ? 'document' : 'questions', strict: true, schema: (c.doc ? DOC_SCHEMA : AI_SCHEMA) as unknown as Record<string, unknown> } },
+    }, { signal: c.signal })
+  } catch (err) {
+    // Some OpenAI-compatible servers only know json_object; retry once with that.
+    if ((err as { status?: number }).status !== 400 || p.kind === 'openai') throw err
+    res = await client.chat.completions.create({ ...base, response_format: { type: 'json_object' } }, { signal: c.signal })
+  }
+  const choice = res.choices[0]
+  if (choice?.finish_reason === 'length') throw new AiError('max_tokens', 'উত্তর অনেক বড় হয়ে গেছে — কম প্রশ্ন দিয়ে আবার চেষ্টা করুন')
+  const msg = choice?.message as { content?: string | null; refusal?: string | null } | undefined
+  if (msg?.refusal) throw new AiError('refusal', 'AI অনুরোধটি প্রত্যাখ্যান করেছে')
+  return { json: parseJson(msg?.content ?? ''), tokensIn: res.usage?.prompt_tokens ?? 0, tokensOut: res.usage?.completion_tokens ?? 0 }
+}
+
+async function callGemini(p: ProviderConfig, c: AiCall): Promise<AiOutput> {
+  const { GoogleGenAI } = await import('@google/genai')
+  const ai = new GoogleGenAI({ apiKey: p.apiKey })
+  const parts = [
+    ...c.images.map((im) => ({ inlineData: { mimeType: im.mediaType, data: im.base64 } })),
+    { text: c.text },
+  ]
+  const res = await ai.models.generateContent({
+    model: p.model,
+    contents: [{ role: 'user', parts }],
+    config: {
+      systemInstruction: c.system,
+      responseMimeType: 'application/json',
+      responseJsonSchema: c.doc ? DOC_SCHEMA : AI_SCHEMA,
+      abortSignal: c.signal,
+    },
+  })
+  const text = res.text ?? ''
+  if (!text) throw new AiError('refusal', 'AI কোনো উত্তর দেয়নি')
+  return { json: parseJson(text), tokensIn: res.usageMetadata?.promptTokenCount ?? 0, tokensOut: res.usageMetadata?.candidatesTokenCount ?? 0 }
+}
+
+export async function listModels(p: ProviderConfig): Promise<string[]> {
+  try {
+    if (p.kind === 'anthropic') {
+      const { default: Anthropic } = await import('@anthropic-ai/sdk')
+      const client = new Anthropic({ apiKey: p.apiKey, ...(p.baseUrl ? { baseURL: p.baseUrl } : {}) })
+      const out: string[] = []
+      for await (const m of client.models.list({ limit: 100 })) out.push(m.id)
+      return out
+    }
+    if (p.kind === 'gemini') {
+      const { GoogleGenAI } = await import('@google/genai')
+      const ai = new GoogleGenAI({ apiKey: p.apiKey })
+      const out: string[] = []
+      for await (const m of await ai.models.list()) if (m.name) out.push(m.name.replace(/^models\//, ''))
+      return out
+    }
+    const { default: OpenAI } = await import('openai')
+    const client = new OpenAI({ apiKey: p.apiKey || 'none', ...(p.baseUrl ? { baseURL: p.baseUrl } : {}) })
+    const out: string[] = []
+    for await (const m of client.models.list()) out.push(m.id)
+    return out.sort()
+  } catch (err) { throw mapError(err) }
+}

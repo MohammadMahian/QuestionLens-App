@@ -1,0 +1,433 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { create } from 'zustand'
+import { persist } from 'zustand/middleware'
+import { Layers, Presentation } from 'lucide-react'
+import { BoardCreate } from './BoardCreate.tsx'
+import { DocCreate } from './DocCreate.tsx'
+import { Sparkles, BookOpenText, ImagePlus, Trash2, Square, Wand2, FileText, Loader2 } from 'lucide-react'
+import { Q_TYPES, type Difficulty, type GenerateRequest, type Question } from '../../../shared/types.ts'
+import { useT, useUi, uiNum } from '../store/ui.ts'
+import { useAuth } from '../store/auth.ts'
+import { Badge, Button, Card, Empty, Field, IconButton, Input, Modal, Segmented, Select, Textarea, toast, cx } from '../components/ui.tsx'
+import { QuestionList, saveToBank } from '../components/QuestionList.tsx'
+import { usePaper, addToPaper, newPaperId } from '../store/paper.ts'
+import { snapshot } from './Paper.tsx'
+import { go } from '../App.tsx'
+import { typeLabel, diffLabel } from '../lib/labels.ts'
+import { loadFile, ACCEPT, MAX_PAGES } from '../lib/docs.ts'
+import { runAi, runAiLane, laneOf, aiToQuestions, lanes, pool, PARALLEL } from '../lib/ai.ts'
+import { api, errorText } from '../lib/api.ts'
+import { prepareImage, canvasToDataUrl } from '../lib/imageProcessing.ts'
+import { recognize, stopOcr } from '../lib/ocr.ts'
+import { useProviders } from '../lib/ai.ts'
+import { AiProgressCard, useAiProgress } from '../components/AiProgress.tsx'
+import { uid } from '../lib/util.ts'
+
+interface CreateState {
+  mode: 'topic' | 'analyze'
+  req: GenerateRequest
+  results: Question[]
+  providerId: number | null
+  set: (p: Partial<CreateState>) => void
+}
+const useCreate = create<CreateState>()(persist((set) => ({
+  mode: 'topic',
+  req: { className: '', subject: '', chapter: '', type: 'mcq', counts: { easy: 2, medium: 2, hard: 1 }, notes: '' },
+  results: [],
+  providerId: null,
+  set: (p) => set(p),
+}), { name: 'questionlens-create' }))
+
+const ORDER: Record<string, number> = { easy: 0, medium: 1, hard: 2, '': 3 }
+
+type CreateKind = 'single' | 'board' | 'doc'
+const useKind = create<{ kind: CreateKind; set: (k: CreateKind) => void }>()(persist((set) => ({ kind: 'single', set: (kind) => set({ kind }) }), { name: 'questionlens-create-kind' }))
+
+export function CreatePage() {
+  const t = useT()
+  const { kind, set } = useKind()
+  const intro: Record<CreateKind, [string, string]> = {
+    single: ['বিষয় বা গাইড বইয়ের পাতা দিন — AI বোর্ডের ফরমেটে নতুন প্রশ্ন বানাবে, সহজ/মধ্যম/কঠিন ভাগ করে।', 'Give a topic or guide-book pages — the AI writes new board-style questions, split into easy, medium and hard.'],
+    board: ['বহুনির্বাচনি, সৃজনশীল, সংক্ষিপ্ত — বোর্ডের মতো পুরো প্রশ্নপত্র একবারে, "যেকোনো N টির উত্তর" সহ।', 'MCQ, creative and short together — a whole board-style paper at once, with "answer any N".'],
+    doc: ['শুধু টপিক বলুন — ক্লাসের স্লাইড বা অ্যাসাইনমেন্ট বানিয়ে দেবে।', 'Just give a topic — get class slides or an assignment.'],
+  }
+  return (
+    <div className="space-y-5">
+      <div className="no-print space-y-3">
+        <div>
+          <h1 className="text-2xl font-bold">{t('প্রশ্ন তৈরি', 'Create Question')}</h1>
+          <p className="text-slate-500">{t(...intro[kind])}</p>
+        </div>
+        <Segmented label={t('কী বানাবেন', 'What to make')} value={kind} onChange={set} options={[
+          { value: 'single', label: <span className="flex items-center gap-1.5"><Sparkles className="size-4" />{t('প্রশ্ন', 'Questions')}</span> },
+          { value: 'board', label: <span className="flex items-center gap-1.5"><Layers className="size-4" />{t('বোর্ড প্যাটার্ন', 'Board pattern')}</span> },
+          { value: 'doc', label: <span className="flex items-center gap-1.5"><Presentation className="size-4" />{t('স্লাইড / অ্যাসাইনমেন্ট', 'Slides / assignment')}</span> },
+        ]} />
+      </div>
+      {kind === 'single' && <SingleCreate />}
+      {kind === 'board' && <BoardCreate />}
+      {kind === 'doc' && <DocCreate />}
+    </div>
+  )
+}
+
+function SingleCreate() {
+  const t = useT()
+  const lang = useUi((s) => s.lang)
+  const s = useCreate()
+  const tax = useAuth((x) => x.taxonomy)
+  const providers = useProviders()
+  const [pages, setPages] = useState<{ id: string; url: string; file: File }[]>([])
+  // Word, PowerPoint and text files: their text goes to the AI as it is
+  const [docs, setDocs] = useState<{ id: string; name: string; text: string }[]>([])
+  const [loadingFiles, setLoadingFiles] = useState(false)
+  const docText = () => docs.map((d) => `--- ${d.name} ---\n${d.text}`).join('\n\n').slice(0, 20000)
+  const addFiles = async (files: File[]) => {
+    setLoadingFiles(true)
+    let room = MAX_PAGES - pages.length
+    const newPages: typeof pages = [], newDocs: typeof docs = []
+    try {
+      for (const f of files) {
+        const r = await loadFile(f, room)
+        if (r.kind === 'unsupported') { toast(t(`"${f.name}" — এই ধরনের ফাইল নেওয়া যায় না`, `"${f.name}" — this file type is not supported`), 'error'); continue }
+        if (r.kind === 'text') { if (r.text.trim()) newDocs.push({ id: uid(), name: f.name, text: r.text.trim() }); else toast(t(`"${f.name}" ফাইলে কোনো লেখা পাওয়া যায়নি`, `No text found in "${f.name}"`), 'error'); continue }
+        newPages.push(...r.files.map((file) => ({ id: uid(), url: URL.createObjectURL(file), file })))
+        room -= r.files.length
+        if (r.total > r.files.length) toast(t(`সর্বোচ্চ ${uiNum(MAX_PAGES)} পাতা নেওয়া যায় — "${f.name}" এর ${uiNum(r.total)} পাতার মধ্যে ${uiNum(r.files.length)}টি নেওয়া হলো`, `At most ${MAX_PAGES} pages — took ${r.files.length} of ${r.total} pages from "${f.name}"`), 'error')
+      }
+    } catch (e) { toast(errorText(e, lang), 'error') }
+    finally {
+      setPages((x) => [...x, ...newPages]); setDocs((x) => [...x, ...newDocs]); setLoadingFiles(false)
+    }
+  }
+  const [busy, setBusy] = useState(false)
+  // Stop turns back into Create in the same spot: a late tap on Stop must not start another job
+  const [cool, setCool] = useState(false)
+  const wasBusy = useRef(false)
+  useEffect(() => {
+    if (busy) { wasBusy.current = true; return }
+    if (!wasBusy.current) return
+    wasBusy.current = false
+    setCool(true)
+    const id = setTimeout(() => setCool(false), 1200)
+    return () => clearTimeout(id)
+  }, [busy])
+  const [prog, pc] = useAiProgress()
+  const [toPaperAsk, setToPaperAsk] = useState(false)
+  const [toPaperBusy, setToPaperBusy] = useState(false)
+  const [filter, setFilter] = useState<'all' | Exclude<Difficulty, ''>>('all')
+  const abort = useRef<AbortController | null>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const req = s.req
+  const setReq = (p: Partial<GenerateRequest>) => s.set({ req: { ...req, ...p } })
+  const total = req.counts.easy + req.counts.medium + req.counts.hard
+  const chapters = tax.filter((x) => x.kind === 'chapter' && tax.find((y) => y.id === x.parentId)?.name === req.subject)
+
+  const run = async () => {
+    if (!total) return toast(t('অন্তত একটি প্রশ্নের সংখ্যা দিন', 'Set at least one question count'), 'error')
+    if (total > 40) return toast(t('একবারে সর্বোচ্চ ৪০টি প্রশ্ন বানানো যাবে', 'At most 40 questions at a time'), 'error')
+    if (s.mode === 'analyze' && !pages.length && !docs.length) return toast(t('গাইড বা বইয়ের পাতার ছবি বা ফাইল দিন', 'Add photos or files of guide or book pages'), 'error')
+    if (s.mode === 'analyze' && providers.some((p) => p.vision)) return runSplit()
+    setBusy(true)
+    abort.current = new AbortController()
+    const analyze = s.mode === 'analyze'
+    pc.start([
+      ...(analyze ? [{ id: 'read', label: t(`${uiNum(pages.length)}টি পাতার লেখা পড়া`, `Reading ${pages.length} page(s)`) }, { id: 'prep', label: t('ছবি AI-এর জন্য প্রস্তুত করা', 'Preparing images for the AI') }] : []),
+      { id: 'ai', label: t('AI প্রশ্ন বানাচ্ছে', 'The AI is writing questions') },
+      { id: 'arrange', label: t('প্রশ্ন সাজানো ও যাচাই', 'Arranging and checking questions') },
+    ])
+    let ok = false
+    try {
+      let images: string[] | undefined
+      let pageText: string | undefined
+      if (s.mode === 'analyze') {
+        // Read the pages offline first: every model then gets the exact Bangla text, even one that cannot see images.
+        const texts: string[] = []
+        for (const [k, p] of pages.entries()) {
+          if (abort.current.signal.aborted) throw new DOMException('stopped', 'AbortError')
+          const pageLabel = t(`পাতা ${uiNum(k + 1)}/${uiNum(pages.length)} পড়া হচ্ছে`, `Reading page ${k + 1}/${pages.length}`)
+          pc.step('read', 'active', pageLabel, k / pages.length)
+          const canvas = await prepareImage(p.file, { rotation: 0, crop: null, enhance: true, minSide: 1800, maxSide: 3200 })
+          const r = await recognize(canvas, 'ben+eng', (f) => pc.step('read', 'active', `${pageLabel} · ${uiNum(Math.round(f * 100))}%`, (k + f) / pages.length))
+          texts.push(`--- পাতা ${k + 1} ---\n${r.text.trim()}`)
+        }
+        pageText = [texts.join('\n\n'), docText()].filter(Boolean).join('\n\n')
+        pc.step('read', 'done', t(`${uiNum(pageText.length)} অক্ষর পাওয়া গেছে`, `${pageText.length} characters found`))
+        pc.step('prep', 'active')
+        const chosen = providers.find((p) => p.id === s.providerId) ?? providers.find((p) => p.isDefault) ?? providers[0]
+        if (chosen?.vision) images = await Promise.all(pages.map(async (p) => canvasToDataUrl(await prepareImage(p.file, { rotation: 0, crop: null, enhance: false, maxSide: 1600 }), 0.8)))
+        pc.step('prep', 'done', images ? t('লেখা ও ছবি দুটোই পাঠানো হবে', 'Text and images will be sent') : t('শুধু লেখা পাঠানো হবে', 'Only the text will be sent'))
+      }
+      pc.step('ai', 'active', t('AI-এর সাথে সংযোগ হচ্ছে…', 'Connecting to the AI…'))
+      const { result, provider } = await runAi({ task: analyze ? 'analyze' : 'generate', request: req, images, pageText, providerId: s.providerId, job: uid(), pages: analyze ? pages.length : 0 }, abort.current.signal, pc.onAi)
+      pc.step('arrange', 'active')
+      const qs = aiToQuestions(result, { className: req.className, subject: req.subject, chapter: req.chapter }, { markAi: true, source: `AI: ${provider.name}` })
+      qs.sort((a, b) => ORDER[a.meta.difficulty] - ORDER[b.meta.difficulty])
+      pc.step('arrange', 'done', t(`${uiNum(qs.length)}টি প্রশ্ন তৈরি`, `${qs.length} questions ready`))
+      ok = true
+      s.set({ results: [...qs, ...s.results] })
+      setFilter('all')
+      toast(t(`${uiNum(qs.length)}টি প্রশ্ন তৈরি হয়েছে`, `${qs.length} questions created`))
+      autoSave(qs)
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError') {
+        const msg = errorText(e, lang)
+        toast(msg, 'error')
+        pc.log(msg, 'warn')
+      }
+    } finally {
+      setBusy(false)
+      // success: let the finished list show for a moment; failure or stop: keep it so the teacher sees what happened
+      if (ok) setTimeout(pc.end, 1500)
+      else if (abort.current?.signal.aborted) pc.end()
+    }
+  }
+
+  /**
+   * Guide photos with an image-reading AI: the pages are split into parts and every part goes
+   * to a model at the same time (no slow offline reading). The question counts are shared out too.
+   */
+  /** New AI questions go to the bank by themselves (shared unless the teacher turned that off). */
+  const autoSave = (qs: Question[]) => {
+    const valid = qs.filter((q) => q.stem.trim() || q.items.some((i) => i.text.trim()))
+    if (valid.length) saveToBank(valid, { auto: true }).catch(() => {})
+  }
+
+  const runSplit = async () => {
+    setBusy(true)
+    abort.current = new AbortController()
+    const signal = abort.current.signal
+    const ids = lanes(providers, s.providerId)
+    const job = uid() // all parts count as one AI use
+    // picture parts of at most about 8 pages; the text files make one more part
+    let text = docs.length ? docText() : ''
+    let nText = text ? 1 : 0
+    let nImg = pages.length ? Math.max(Math.min(PARALLEL, pages.length), Math.ceil(pages.length / 8)) : 0
+    nImg = Math.min(nImg, Math.max(pages.length ? 1 : 0, total - nText))
+    if (nImg && nText && nImg + nText > total) nText = 0 // too few questions to split: the text rides with the pictures
+    const n = nImg + nText
+    const parts: { id: string; pages: typeof pages; from: number; to: number; text: string; counts: GenerateRequest['counts'] }[] = Array.from({ length: nImg }, (_, i) => {
+      const from = Math.floor((i * pages.length) / nImg), to = Math.floor(((i + 1) * pages.length) / nImg)
+      return { id: `part${i}`, pages: pages.slice(from, to), from, to, text: '', counts: { easy: 0, medium: 0, hard: 0 } }
+    })
+    if (nText) parts.push({ id: 'text', pages: [], from: 0, to: 0, text, counts: { easy: 0, medium: 0, hard: 0 } })
+    else if (text) { parts[0].text = text; text = '' }
+    // deal the questions out one by one so every part gets a fair share of each difficulty
+    let deal = 0
+    for (const d of ['easy', 'medium', 'hard'] as const) for (let k = 0; k < req.counts[d]; k++) parts[deal++ % n].counts[d]++
+    const pageRange = (p: (typeof parts)[number]): string => (p.to - p.from > 1 ? `${uiNum(p.from + 1)}–${uiNum(p.to)}` : uiNum(p.from + 1))
+    const partTotal = (p: (typeof parts)[number]) => p.counts.easy + p.counts.medium + p.counts.hard
+    pc.start([
+      ...parts.map((p, i) => ({ id: p.id, label: !p.pages.length
+        ? t(`লেখার ফাইল (${uiNum(docs.length)}টি): ${uiNum(partTotal(p))}টি প্রশ্ন`, `Text files (${docs.length}): ${partTotal(p)} questions`)
+        : n > 1
+        ? t(`অংশ ${uiNum(i + 1)} (পাতা ${pageRange(p)}): ${uiNum(partTotal(p))}টি প্রশ্ন`, `Part ${i + 1} (page ${p.from + 1}${p.to - p.from > 1 ? `–${p.to}` : ''}): ${partTotal(p)} questions`)
+        : t('AI পাতা পড়ে প্রশ্ন বানাচ্ছে', 'The AI reads the pages and writes questions') })),
+      { id: 'arrange', label: t('প্রশ্ন সাজানো ও যাচাই', 'Arranging and checking questions') },
+    ])
+    if (n > 1) pc.log(t(`${uiNum(n)}টি অংশ একসাথে চলছে, ${uiNum(ids.length)}টি মডেলে ভাগ করে`, `${n} parts running at once, shared between ${ids.length} models`))
+    let ok = false
+    try {
+      const results = await pool(parts, PARALLEL, async (p, _i, w) => {
+        pc.step(p.id, 'active', p.pages.length ? t('ছবি প্রস্তুত হচ্ছে…', 'Preparing the images…') : undefined)
+        const images = await Promise.all(p.pages.map(async (pg) => canvasToDataUrl(await prepareImage(pg.file, { rotation: 0, crop: null, enhance: false, maxSide: 1600 }), 0.8)))
+        if (signal.aborted) throw new DOMException('stopped', 'AbortError')
+        const { result, provider } = await runAiLane({ task: 'analyze', request: { ...req, counts: p.counts }, images, ...(p.text ? { pageText: p.text } : {}), job, jobPages: pages.length }, ids, laneOf(w, ids), signal, pc.onAiFor(p.id), 45_000)
+        return aiToQuestions(result, { className: req.className, subject: req.subject, chapter: req.chapter }, { markAi: true, source: `AI: ${provider.name}` })
+      })
+      if (signal.aborted) throw new DOMException('stopped', 'AbortError')
+      const failed = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[]
+      for (const [i, r] of results.entries()) if (r.status === 'rejected') pc.step(parts[i].id, 'fail', errorText(r.reason, lang))
+      if (failed.length === results.length) throw failed[0].reason
+      pc.step('arrange', 'active')
+      const qs = results.flatMap((r) => (r.status === 'fulfilled' ? r.value : []))
+      qs.sort((a, b) => ORDER[a.meta.difficulty] - ORDER[b.meta.difficulty])
+      pc.step('arrange', 'done', t(`${uiNum(qs.length)}টি প্রশ্ন তৈরি`, `${qs.length} questions ready`))
+      ok = !failed.length
+      s.set({ results: [...qs, ...s.results] })
+      setFilter('all')
+      autoSave(qs)
+      if (failed.length) toast(t(`${uiNum(qs.length)}টি প্রশ্ন তৈরি হয়েছে; ${uiNum(failed.length)}টি অংশ হয়নি — আবার চেষ্টা করুন`, `${qs.length} questions created; ${failed.length} part(s) failed — try again`), 'error')
+      else toast(t(`${uiNum(qs.length)}টি প্রশ্ন তৈরি হয়েছে`, `${qs.length} questions created`))
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError' && !signal.aborted) {
+        const msg = errorText(e, lang)
+        toast(msg, 'error')
+        pc.log(msg, 'warn')
+      }
+    } finally {
+      setBusy(false)
+      if (ok) setTimeout(pc.end, 1500)
+      else if (signal.aborted) pc.end()
+    }
+  }
+
+  /** One click: save the questions to the bank, put them in the paper and open the paper. */
+  const finishToPaper = async (mode: 'append' | 'replace' | 'new') => {
+    setToPaperAsk(false)
+    const valid = s.results.filter((q) => q.stem.trim() || q.items.some((i) => i.text.trim()))
+    if (!valid.length) return toast(t('প্রশ্নপত্রে দেওয়ার মতো কোনো প্রশ্ন নেই', 'No questions to put in the paper'), 'error')
+    setToPaperBusy(true)
+    try {
+      await saveToBank(valid)
+      if (mode === 'replace') usePaper.getState().set({ questions: [], texts: {} })
+      if (mode === 'new') {
+        // keep the old paper in the saved list, then start a fresh one (institution details stay)
+        const old = usePaper.getState()
+        await api(`/papers/${old.id}`, { method: 'PUT', body: snapshot(old) })
+        old.set({ id: newPaperId(), title: '', questions: [], texts: {}, styles: {} })
+      }
+      addToPaper(valid)
+      toast(t(`${uiNum(valid.length)}টি প্রশ্ন ব্যাংকে সংরক্ষিত ও প্রশ্নপত্রে যোগ হয়েছে`, `${valid.length} questions saved to the bank and added to the paper`))
+      go('paper')
+    } catch (e) { toast(errorText(e, lang), 'error') } finally { setToPaperBusy(false) }
+  }
+  const startToPaper = () => (usePaper.getState().questions.length ? setToPaperAsk(true) : finishToPaper('append'))
+
+  const counts = useMemo(() => ({
+    easy: s.results.filter((q) => q.meta.difficulty === 'easy').length,
+    medium: s.results.filter((q) => q.meta.difficulty === 'medium').length,
+    hard: s.results.filter((q) => q.meta.difficulty === 'hard').length,
+  }), [s.results])
+  const visible = filter === 'all' ? s.results : s.results.filter((q) => q.meta.difficulty === filter)
+  const setVisible = (qs: Question[]) => {
+    if (filter === 'all') return s.set({ results: qs })
+    const others = s.results.filter((q) => q.meta.difficulty !== filter)
+    s.set({ results: [...others, ...qs].sort((a, b) => ORDER[a.meta.difficulty] - ORDER[b.meta.difficulty]) })
+  }
+
+  const countBox = (k: 'easy' | 'medium' | 'hard', color: string) => (
+    <label className={cx('flex flex-col gap-1 rounded-xl border p-3', color)}>
+      <span className="text-sm font-semibold">{diffLabel(k, lang)}</span>
+      <Input type="number" min={0} max={40} value={req.counts[k]} onChange={(e) => setReq({ counts: { ...req.counts, [k]: Math.max(0, Number(e.target.value) || 0) } })} aria-label={diffLabel(k, lang)} />
+    </label>
+  )
+
+  return (
+    <div className="space-y-5">
+      <div className="grid gap-5 lg:grid-cols-[400px_minmax(0,1fr)]">
+        <Card className="lg:sticky lg:top-20 lg:self-start">
+          <div className="space-y-4 p-4">
+            <Segmented label={t('তৈরির ধরন', 'Mode')} value={s.mode} onChange={(mode) => s.set({ mode })} options={[
+              { value: 'topic', label: <span className="flex items-center gap-1.5"><BookOpenText className="size-4" />{t('বিষয় থেকে', 'From topic')}</span> },
+              { value: 'analyze', label: <span className="flex items-center gap-1.5"><ImagePlus className="size-4" />{t('ছবি বিশ্লেষণ', 'Analyze photos')}</span> },
+            ]} />
+
+            {s.mode === 'analyze' && (
+              <div className="space-y-2">
+                <p className="text-sm text-slate-500">{t('গাইড বা বইয়ের পাতার ছবি, PDF, Word, PowerPoint বা লেখার ফাইল দিন (সর্বোচ্চ ৫০ পাতা)। AI বিষয়বস্তু ও স্টাইল বুঝে নতুন প্রশ্ন বানাবে — হুবহু কপি করবে না।', 'Add photos, PDF, Word, PowerPoint or text files of guide or book pages (up to 50 pages). The AI learns the content and style and writes new questions — it does not copy them.')}</p>
+                <div className="grid grid-cols-4 gap-2">
+                  {pages.map((p) => (
+                    <div key={p.id} className="group relative aspect-[3/4] overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700">
+                      <img src={p.url} alt="" className="size-full object-cover" />
+                      <IconButton label={t('মুছুন', 'Remove')} className="absolute right-0.5 top-0.5 !size-6 bg-white/90 dark:bg-slate-900/90" onClick={() => { URL.revokeObjectURL(p.url); setPages(pages.filter((x) => x.id !== p.id)) }}><Trash2 className="size-3.5" /></IconButton>
+                    </div>
+                  ))}
+                  {docs.map((d) => (
+                    <div key={d.id} className="relative flex aspect-[3/4] flex-col items-center justify-center gap-1 overflow-hidden rounded-lg border border-slate-200 bg-slate-50 p-1 text-center dark:border-slate-700 dark:bg-slate-900">
+                      <FileText className="size-6 text-brand-600" />
+                      <span className="line-clamp-2 break-all text-[11px] leading-tight">{d.name}</span>
+                      <span className="text-[10px] text-slate-500">{t(`${uiNum(d.text.length)} অক্ষর`, `${d.text.length} chars`)}</span>
+                      <IconButton label={t('মুছুন', 'Remove')} className="absolute right-0.5 top-0.5 !size-6 bg-white/90 dark:bg-slate-900/90" onClick={() => setDocs(docs.filter((x) => x.id !== d.id))}><Trash2 className="size-3.5" /></IconButton>
+                    </div>
+                  ))}
+                  {pages.length < MAX_PAGES && (
+                    <button type="button" disabled={loadingFiles} onClick={() => fileRef.current?.click()} className="flex aspect-[3/4] flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed border-slate-300 text-xs text-slate-500 hover:border-brand-500 hover:text-brand-600 dark:border-slate-700">
+                      {loadingFiles ? <Loader2 className="size-5 animate-spin" /> : <ImagePlus className="size-5" />}{loadingFiles ? t('পড়ছে…', 'Reading…') : t('যোগ', 'Add')}
+                    </button>
+                  )}
+                </div>
+                <input ref={fileRef} type="file" accept={ACCEPT} multiple hidden onChange={(e) => {
+                  const files = [...(e.target.files ?? [])]; e.target.value = ''
+                  if (files.length) addFiles(files)
+                }} />
+                {pages.length > 0 && <p className="text-xs text-slate-500">{t(`${uiNum(pages.length)}/${uiNum(MAX_PAGES)} পাতা`, `${pages.length}/${MAX_PAGES} pages`)}</p>}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={t('শ্রেণি', 'Class')}>{(id) => (
+                <Select id={id} value={req.className} onChange={(e) => setReq({ className: e.target.value })}>
+                  <option value="">{s.mode === 'analyze' ? t('ছবি থেকে বুঝবে', 'From photos') : '—'}</option>
+                  {tax.filter((x) => x.kind === 'class').map((c) => <option key={c.id}>{c.name}</option>)}
+                </Select>)}</Field>
+              <Field label={t('বিষয়', 'Subject')}>{(id) => (
+                <Select id={id} value={req.subject} onChange={(e) => setReq({ subject: e.target.value })}>
+                  <option value="">{s.mode === 'analyze' ? t('ছবি থেকে বুঝবে', 'From photos') : '—'}</option>
+                  {tax.filter((x) => x.kind === 'subject').map((c) => <option key={c.id}>{c.name}</option>)}
+                </Select>)}</Field>
+            </div>
+            <Field label={t('অধ্যায় / টপিক', 'Chapter / topic')}>{(id) => (
+              <><Input id={id} list="create-ch" value={req.chapter} onChange={(e) => setReq({ chapter: e.target.value })} placeholder={t('যেমন: বীজগাণিতিক রাশি', 'e.g. Algebraic expressions')} />
+                <datalist id="create-ch">{chapters.map((c) => <option key={c.id} value={c.name} />)}</datalist></>)}</Field>
+            <Field label={t('প্রশ্নের ধরন', 'Question type')}>{(id) => (
+              <Select id={id} value={req.type} onChange={(e) => setReq({ type: e.target.value as GenerateRequest['type'] })}>
+                {Q_TYPES.map((ty) => <option key={ty} value={ty}>{typeLabel(ty, lang)}</option>)}
+              </Select>)}</Field>
+
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium">{t('কোন মানের কয়টি প্রশ্ন', 'How many of each level')}</p>
+              <div className="grid grid-cols-3 gap-2">
+                {countBox('easy', 'border-emerald-200 bg-emerald-50/60 dark:border-emerald-500/30 dark:bg-emerald-500/5')}
+                {countBox('medium', 'border-amber-200 bg-amber-50/60 dark:border-amber-500/30 dark:bg-amber-500/5')}
+                {countBox('hard', 'border-red-200 bg-red-50/60 dark:border-red-500/30 dark:bg-red-500/5')}
+              </div>
+              <p className="text-xs text-slate-500">{t(`মোট ${uiNum(total)}টি`, `${total} in total`)}</p>
+            </div>
+            <Field label={t('অতিরিক্ত নির্দেশনা', 'Extra instructions')}>{(id) => (
+              <Textarea id={id} value={req.notes} onChange={(e) => setReq({ notes: e.target.value })} placeholder={t('যেমন: উদ্দীপকে গ্রামের প্রেক্ষাপট দাও', 'e.g. Use a village setting in the stimulus')} />)}</Field>
+            {providers.length > 1 && (
+              <Field label={t('AI মডেল', 'AI model')}>{(id) => (
+                <Select id={id} value={s.providerId ?? ''} onChange={(e) => s.set({ providerId: e.target.value ? Number(e.target.value) : null })}>
+                  <option value="">{t('ডিফল্ট', 'Default')}</option>
+                  {providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </Select>)}</Field>
+            )}
+            {!providers.length && <p className="rounded-lg bg-amber-50 p-2 text-sm text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">{t('AI এখনো চালু করা হয়নি।', 'AI is not available yet.')}</p>}
+            {busy
+              ? <Button variant="danger" className="w-full" icon={<Square className="size-4" />} onClick={() => { abort.current?.abort(); stopOcr() }}>{t('থামান', 'Stop')}</Button>
+              : <Button variant="primary" className="w-full" icon={<Wand2 className="size-4" />} disabled={!providers.length || cool} onClick={run}>{t('প্রশ্ন তৈরি করুন', 'Create questions')}</Button>}
+          </div>
+        </Card>
+
+        <div className="min-w-0 space-y-4">
+          {prog && <AiProgressCard p={prog} onClose={busy ? undefined : pc.end} />}
+          {prog && s.results.length === 0 ? null : s.results.length === 0 ? (
+            <Card><Empty icon={<Sparkles className="size-5" />} title={t('এখনো কোনো প্রশ্ন তৈরি হয়নি', 'No questions yet')} text={t('বিষয় ও সংখ্যা ঠিক করে "প্রশ্ন তৈরি করুন" চাপুন।', 'Set the topic and counts, then press "Create questions".')} /></Card>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-brand-500/30 bg-brand-50 p-4 dark:bg-brand-500/10">
+                <div className="min-w-0 flex-1">
+                  <p className="font-semibold">{t('কাজ শেষ? এবার প্রশ্নপত্র বানান', 'Done? Make the question paper')}</p>
+                  <p className="text-sm text-slate-600 dark:text-slate-300">{t(`${uiNum(s.results.length)}টি প্রশ্ন ব্যাংকে সংরক্ষিত হবে, প্রশ্নপত্রে যোগ হবে আর প্রশ্নপত্র পাতা খুলবে।`, `${s.results.length} questions will be saved to the bank, added to the paper, and the paper will open.`)}</p>
+                </div>
+                <Button variant="primary" className="!h-11 px-5 text-base" icon={<FileText className="size-5" />} loading={toPaperBusy} disabled={busy} onClick={startToPaper}>{t('প্রশ্নপত্র বানান', 'Make paper')}</Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {(['all', 'easy', 'medium', 'hard'] as const).map((k) => (
+                  <button key={k} onClick={() => setFilter(k)} aria-pressed={filter === k}
+                    className={cx('flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm font-medium',
+                      filter === k ? 'border-brand-500 bg-brand-50 text-brand-700 dark:bg-brand-500/15 dark:text-brand-100' : 'border-slate-200 text-slate-600 hover:border-slate-300 dark:border-slate-700 dark:text-slate-300')}>
+                    {k === 'all' ? t('সব', 'All') : diffLabel(k, lang)}
+                    <Badge color={k === 'easy' ? 'green' : k === 'medium' ? 'amber' : k === 'hard' ? 'red' : 'slate'}>{uiNum(k === 'all' ? s.results.length : counts[k])}</Badge>
+                  </button>
+                ))}
+                <Button size="sm" variant="ghost" className="ml-auto" icon={<Trash2 className="size-4" />} onClick={() => s.set({ results: [] })}>{t('তালিকা খালি করুন', 'Clear list')}</Button>
+              </div>
+              <QuestionList questions={visible} onChange={setVisible} />
+            </>
+          )}
+          <Modal open={toPaperAsk} wide onClose={() => setToPaperAsk(false)} title={t('প্রশ্নপত্রে আগে থেকেই প্রশ্ন আছে', 'The paper already has questions')}
+            footer={<>
+              <Button onClick={() => setToPaperAsk(false)}>{t('বাতিল', 'Cancel')}</Button>
+              <Button variant="danger" onClick={() => finishToPaper('replace')}>{t('আগেরগুলো মুছে নতুন দিন', 'Replace them')}</Button>
+              <Button onClick={() => finishToPaper('new')}>{t('নতুন প্রশ্নপত্র', 'New paper')}</Button>
+              <Button variant="primary" onClick={() => finishToPaper('append')}>{t('আগেরগুলোর পরে যোগ করুন', 'Add after them')}</Button>
+            </>}>
+            <p className="text-slate-600 dark:text-slate-300">{t(`বর্তমান প্রশ্নপত্রে ${uiNum(usePaper.getState().questions.length)}টি প্রশ্ন আছে। নতুন ${uiNum(s.results.length)}টি প্রশ্ন কী করবেন? "নতুন প্রশ্নপত্র" বাছলে বর্তমানটি সংরক্ষিত তালিকায় থেকে যাবে।`, `The current paper has ${usePaper.getState().questions.length} questions. What should happen with the ${s.results.length} new ones? "New paper" keeps the current one in the saved list.`)}</p>
+          </Modal>
+        </div>
+      </div>
+    </div>
+  )
+}

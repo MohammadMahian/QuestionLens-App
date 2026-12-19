@@ -1,0 +1,150 @@
+// AI endpoints for teachers. Keys never leave the server.
+import { Router } from 'express'
+import { db } from '../db.ts'
+import { checkAiLimits } from '../plan.ts'
+import { decrypt, requireUser } from '../auth.ts'
+import { callAi, AiError, type AiImage } from '../ai/providers.ts'
+import { buildSystem, generateText, analyzeText, improveText, docText } from '../ai/prompt.ts'
+import type { AiTask, DocRequest, GenerateRequest, ImproveAction, Question } from '../../shared/types.ts'
+
+export const ai = Router()
+
+interface PRow { id: number; name: string; kind: 'anthropic' | 'openai' | 'gemini' | 'custom'; base_url: string; api_key_enc: string; model: string; vision: number; enabled: number; is_default: number }
+
+// ---------- automatic model switching ----------
+// A model that just failed rests for a while; the next one in line takes the job.
+const resting = new Map<number, number>()
+import { checkHealth } from '../ai/health.ts'
+
+const REST_MS: Record<string, number> = { rate_limit: 120_000, server: 60_000, connection: 60_000, timeout: 120_000, model: 600_000, auth: 600_000, permission: 600_000 }
+const ATTEMPT_MS = 150_000 // one model gets at most this long
+const TOTAL_MS = 480_000 // after this, stop switching and report
+
+/** Providers to try, in order: the chosen one (or the default) first, then every other enabled one. */
+function candidates(id: unknown, needVision: boolean): PRow[] {
+  const rows = (db.prepare('SELECT * FROM providers WHERE enabled = 1 ORDER BY is_default DESC, priority, id').all() as unknown as PRow[])
+    .filter((r) => !needVision || r.vision)
+  if (!rows.length) throw new AiError('no_provider', needVision ? 'ছবি পড়তে পারে এমন কোনো AI চালু নেই' : 'কোনো AI চালু নেই')
+  const chosen = id ? rows.find((r) => r.id === Number(id)) : undefined
+  const ordered = chosen ? [chosen, ...rows.filter((r) => r !== chosen)] : rows
+  const now = Date.now()
+  const awake = ordered.filter((r) => (resting.get(r.id) ?? 0) <= now)
+  // if every model is resting, try them all anyway rather than giving up
+  return awake.length ? [...awake, ...ordered.filter((r) => !awake.includes(r))] : ordered
+}
+
+
+function toImages(list: unknown): AiImage[] {
+  if (!Array.isArray(list)) return []
+  return list.slice(0, 20).map((d) => {
+    const m = /^data:(image\/[a-z+]+);base64,(.+)$/.exec(String(d))
+    if (!m) throw new AiError('bad_request', 'ছবির ফরমেট সঠিক নয়')
+    return { mediaType: m[1], base64: m[2] }
+  })
+}
+
+ai.get('/providers', requireUser, (_req, res) => {
+  const rows = db.prepare('SELECT id, name, kind, model, vision, is_default FROM providers WHERE enabled = 1 ORDER BY is_default DESC, priority, id').all() as unknown as PRow[]
+  res.json(rows.map((r) => ({ id: r.id, name: r.name, kind: r.kind, model: r.model, vision: !!r.vision, isDefault: !!r.is_default })))
+})
+
+ai.post('/run', requireUser, async (req, res) => {
+  const task = req.body?.task as AiTask
+  const user = req.user!
+  let provider: PRow | undefined
+  const controller = new AbortController()
+  res.on('close', () => { if (!res.writableFinished) controller.abort() })
+  // Progress is streamed as one JSON object per line (NDJSON), so the teacher sees every step:
+  // which model is working, why one failed, which one comes next.
+  let streaming = false
+  const send = (ev: Record<string, unknown>) => {
+    if (!streaming) {
+      res.status(200).set({ 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' })
+      res.flushHeaders()
+      streaming = true
+    }
+    res.write(JSON.stringify(ev) + '\n')
+  }
+  try {
+    if (!['extract', 'generate', 'analyze', 'improve', 'slides', 'assignment'].includes(task)) throw new AiError('bad_request', 'অজানা কাজ')
+    const isDoc = task === 'slides' || task === 'assignment'
+    let images = isDoc ? [] : toImages(req.body?.images)
+    // one teacher action may take several calls (a full paper, split pages): they share a job id
+    const job = String(req.body?.job ?? '').slice(0, 40)
+    // pages read offline arrive as text only; the client says how many pages they were
+    const pages = Math.max(images.length, Math.min(50, Number(req.body?.pages) || 0))
+    checkAiLimits(user, job, pages, Math.min(100, Number(req.body?.jobPages) || 0))
+    // Guide pages read offline in the browser (OCR). With this text any model can analyze, even one without vision.
+    const pageText = task === 'analyze' ? String(req.body?.pageText ?? '').trim().slice(0, 20000) : ''
+    const list = candidates(req.body?.providerId, images.length > 0 && !pageText)
+
+    let text: string
+    let ctx: { subject?: string; className?: string; type?: string }
+    if (task === 'extract') {
+      ctx = {}
+      text = images.length ? 'এই পাতার সব প্রশ্ন আলাদা করো।' : `নিচের লেখা থেকে প্রশ্নগুলো আলাদা করো:\n\n${String(req.body?.text ?? '')}`
+    } else if (task === 'generate' || task === 'analyze') {
+      const r = req.body.request as GenerateRequest
+      ctx = { subject: r.subject, className: r.className, type: r.type }
+      text = task === 'analyze' ? analyzeText(r, pageText, images.length > 0) : generateText(r)
+      if (task === 'analyze' && !images.length && !pageText) throw new AiError('bad_request', 'বিশ্লেষণের জন্য অন্তত একটি ছবি দিন')
+    } else if (isDoc) {
+      const r = req.body.doc as DocRequest
+      if (!String(r?.topic ?? '').trim()) throw new AiError('bad_request', 'টপিক লিখুন')
+      ctx = { subject: r.subject, className: r.className }
+      text = docText({ ...r, kind: task, topic: String(r.topic).slice(0, 300), notes: String(r.notes ?? '').slice(0, 1000), count: Math.min(25, Math.max(1, Number(r.count) || 10)) })
+    } else {
+      const q = req.body.question as Question
+      ctx = { subject: q.meta.subject, className: q.meta.className, type: q.type }
+      text = improveText(q, req.body.action as ImproveAction, String(req.body?.note ?? ''))
+    }
+
+    const system = buildSystem(task, ctx)
+    let lastErr: AiError | null = null
+    const started = Date.now()
+    send({ t: 'start', models: list.map((p) => p.name) })
+    for (const [i, p] of list.entries()) {
+      if (Date.now() - started > TOTAL_MS) break
+      provider = p
+      send({ t: 'try', i, total: list.length, name: p.name, model: p.model })
+      const attemptTimer = AbortSignal.timeout(ATTEMPT_MS)
+      const signal = AbortSignal.any([controller.signal, attemptTimer])
+      const t0 = Date.now()
+      try {
+        const out = await callAi(
+          { kind: p.kind, baseUrl: p.base_url, apiKey: decrypt(p.api_key_enc), model: p.model },
+          { system, text, images: p.vision ? images : [], signal, doc: isDoc },
+        )
+        const shape = out.json as { questions?: unknown; sections?: unknown }
+        if (!Array.isArray(isDoc ? shape?.sections : shape?.questions)) throw new AiError('bad_output', 'AI থেকে সঠিক উত্তর আসেনি')
+        resting.delete(p.id)
+        db.prepare('INSERT INTO ai_usage(user_id, provider_id, task, ok, tokens_in, tokens_out, ms, created_at, job, images) VALUES(?, ?, ?, 1, ?, ?, ?, ?, ?, ?)')
+          .run(user.id, p.id, task, out.tokensIn, out.tokensOut, Date.now() - t0, Date.now(), job || null, pages)
+        send({ t: 'done', result: out.json, provider: { id: p.id, name: p.name, model: p.model } })
+        return void res.end()
+      } catch (err) {
+        if (controller.signal.aborted) throw new AiError('aborted', 'থামানো হয়েছে')
+        let e = err instanceof AiError ? err : new AiError('server', (err as Error).message)
+        if (e.code === 'aborted' || attemptTimer.aborted) e = new AiError('timeout', 'AI অনেক সময় নিচ্ছে')
+        lastErr = e
+        resting.set(p.id, Date.now() + (REST_MS[e.code] ?? 30_000))
+        db.prepare('INSERT INTO ai_usage(user_id, provider_id, task, ok, error, ms, created_at) VALUES(?, ?, ?, 0, ?, ?, ?)')
+          .run(user.id, p.id, String(task), `${e.code}: ${e.message}`.slice(0, 300), Date.now() - t0, Date.now())
+        const h = checkHealth(p.id)
+        if (h.off) console.warn(`AI model switched off: ${p.name} (${h.fails}/${h.total} failed)`)
+        send({ t: 'fail', name: p.name, code: e.code, message: e.message, next: list[i + 1]?.name ?? null })
+        // try the next model
+      }
+    }
+    provider = undefined
+    throw new AiError(lastErr?.code ?? 'server', `কোনো AI মডেল এখন উত্তর দিচ্ছে না (${list.length}টি চেষ্টা করা হয়েছে) — কিছুক্ষণ পরে আবার চেষ্টা করুন`)
+  } catch (err) {
+    const e = err instanceof AiError ? err : new AiError('server', (err as Error).message)
+    if (provider && e.code !== 'limit' && e.code !== 'plan_limit' && e.code !== 'bad_request' && e.code !== 'aborted') {
+      db.prepare('INSERT INTO ai_usage(user_id, provider_id, task, ok, error, created_at) VALUES(?, ?, ?, 0, ?, ?)')
+        .run(user.id, provider?.id ?? null, String(task), e.code, Date.now())
+    }
+    if (streaming) { if (!res.writableEnded) { send({ t: 'error', error: e.code, message: e.message }); res.end() } }
+    else if (!res.headersSent) res.status(e.code === 'limit' || e.code === 'plan_limit' ? 429 : e.code === 'bad_request' ? 400 : 502).json({ error: e.code, message: e.message })
+  }
+})

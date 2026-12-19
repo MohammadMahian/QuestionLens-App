@@ -1,0 +1,155 @@
+// Client side of AI: sends work to our server (which holds the keys and the memory)
+// and turns the JSON answer into Question objects.
+import { DEFAULT_MARKS, type AiResult, type AiTask, type GenerateRequest, type ImproveAction, type Question, type DocRequest } from '../../../shared/types.ts'
+import { useEffect, useState } from 'react'
+import { api, ApiError, BASE } from './api.ts'
+import { uid } from './util.ts'
+import { cleanSvg } from './figure.ts'
+
+export interface AiProviderOption { id: number; name: string; kind: string; model: string; vision: boolean; isDefault: boolean }
+
+/** Live progress from the server while an AI job runs (one event per line). */
+export type AiEvent =
+  | { t: 'start'; models: string[] }
+  | { t: 'try'; i: number; total: number; name: string; model: string }
+  | { t: 'fail'; name: string; code: string; message: string; next: string | null }
+  | { t: 'done'; result: AiResult; provider: AiUsed }
+  | { t: 'error'; error: string; message: string }
+export interface AiUsed { id: number; name: string; model: string }
+
+export async function runAi(body: { task: AiTask; images?: string[]; text?: string; pageText?: string; request?: GenerateRequest; question?: Question; action?: ImproveAction; note?: string; providerId?: number | null; job?: string; pages?: number; jobPages?: number; doc?: DocRequest }, signal?: AbortSignal, onEvent?: (e: AiEvent) => void): Promise<{ result: AiResult; provider: AiUsed }> {
+  const res = await fetch(BASE + '/ai/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin', signal })
+  if (!res.ok || !res.body) {
+    const data = await res.json().catch(() => ({}))
+    if (res.status === 401) window.dispatchEvent(new Event('ql-logout'))
+    throw new ApiError(res.status, data.error ?? 'error', data.message ?? data.error ?? `HTTP ${res.status}`)
+  }
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buf = ''
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (value) buf += value
+    let nl: number
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1)
+      if (!line) continue
+      const ev = JSON.parse(line) as AiEvent
+      onEvent?.(ev)
+      if (ev.t === 'done') return { result: ev.result, provider: ev.provider }
+      if (ev.t === 'error') throw new ApiError(502, ev.error, ev.message)
+    }
+    if (done) throw new ApiError(502, 'connection', 'সার্ভারের সাথে সংযোগ কেটে গেছে — আবার চেষ্টা করুন')
+  }
+}
+
+const SUP: Record<string, string> = { '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹', n: 'ⁿ', '-': '⁻', '+': '⁺' }
+
+/** Tidy model text: x^2 -> x², x^(n+1) -> xⁿ⁺¹ where possible, no stray "ক." / "(খ)" / "1." label in front. */
+export function cleanAiText(s: unknown, stripLabel = false): string {
+  let t = String(s ?? '').trim()
+    .replace(/\^\(?([0-9n+-]+)\)?/g, (m, e: string) => [...e].every((c) => SUP[c]) ? [...e].map((c) => SUP[c]).join('') : m)
+    .replace(/\bsqrt\s*\(\s*([^()]+?)\s*\)/g, (_m, x: string) => /^[\w.]+$/.test(x) ? `√${x}` : `√(${x})`)
+    .replace(/\bsqrt\s*(?=[\w(])/g, '√')
+  if (stripLabel) t = t.replace(/^\(?\s*(?:[কখগঘঙ]|[a-dA-D]|[০-৯0-9]{1,2})\s*[).।:](?=\s|$)\s*/, '')
+  return t
+}
+
+export function aiToQuestions(r: AiResult, meta: Partial<Question['meta']> = {}, opts: { source?: string; markAi?: boolean } = {}): Question[] {
+  const now = Date.now()
+  const out: Question[] = []
+  for (const a of r.questions ?? []) {
+    const isMcq = a.type === 'mcq'
+    const items = isMcq
+      ? (a.options ?? []).map((t) => ({ id: uid(), text: cleanAiText(t, true) }))
+      : a.type === 'cq' ? (a.parts ?? []).map((p) => ({ id: uid(), text: cleanAiText(p.text, true), ...(p.marks != null ? { marks: Number(p.marks) } : {}) })) : []
+    let answer = ''
+    if (isMcq && a.answer_index != null && items[a.answer_index]) answer = items[a.answer_index].id
+    else if (isMcq && a.answer) answer = items.find((i) => i.text === a.answer.trim())?.id ?? ''
+    else if (!isMcq) answer = a.answer ?? ''
+    const partSum = items.reduce((s, i) => s + ((i as { marks?: number }).marks ?? 0), 0)
+    const q: Question = {
+      id: uid(), type: a.type, stem: cleanAiText(a.stem), items, answer,
+      marks: a.type === 'cq' && partSum ? partSum : a.marks ?? DEFAULT_MARKS[a.type],
+      meta: { className: '', subject: '', chapter: '', difficulty: a.difficulty || '', tags: [], ...meta, ...(a.difficulty ? { difficulty: a.difficulty } : {}) },
+      source: opts.source, createdAt: now, updatedAt: now,
+      ...(cleanSvg(a.figure) ? { figure: cleanSvg(a.figure) } : {}),
+    }
+    if (a.continues_previous && out.length) {
+      const prev = out[out.length - 1]
+      prev.stem = [prev.stem, q.stem].filter(Boolean).join('\n')
+      prev.items = [...prev.items, ...q.items]
+      continue
+    }
+    out.push(q)
+  }
+  if (opts.markAi) for (const q of out) q.aiOriginal = JSON.stringify(q)
+  return out
+}
+
+/** How many AI calls run at the same time when the work is split. */
+export const PARALLEL = 4
+
+/**
+ * The "good" models that share split work: the chosen model (or the default) plus the
+ * next best image-reading model. Each call still falls back to the other models if its own fails.
+ */
+export function lanes(providers: { id: number; vision: boolean; isDefault?: boolean }[], chosenId: number | null | undefined, count = 2): (number | undefined)[] {
+  const vision = providers.filter((p) => p.vision)
+  const first = vision.find((p) => p.id === chosenId) ?? vision.find((p) => p.isDefault) ?? vision[0]
+  const ids = [first, ...vision.filter((p) => p !== first)].filter(Boolean).slice(0, count).map((p) => p!.id)
+  return ids.length ? ids : [chosenId ?? undefined]
+}
+
+/** Which model a worker uses: all but the last worker use the fastest model, the last one the second model. */
+export const laneOf = (worker: number, ids: unknown[]) => (ids.length > 1 && worker === PARALLEL - 1 ? 1 : 0)
+
+/**
+ * Runs one AI call on its lane's model. A call still running after `afterMs` (a stuck or slow
+ * model) also starts on the other good model; the first answer wins and the other is stopped.
+ */
+export async function runAiLane(body: Parameters<typeof runAi>[0], ids: (number | undefined)[], lane: number, signal: AbortSignal, onEvent?: (e: AiEvent) => void, afterMs = 25_000): ReturnType<typeof runAi> {
+  const primary = ids[lane], fast = lane === 0 ? ids[1] : ids[0]
+  if (fast === undefined || primary === fast) return runAi({ ...body, providerId: primary }, signal, onEvent)
+  return new Promise((resolve, reject) => {
+    const ctls: AbortController[] = []
+    let running = 0, done = false, lastErr: unknown
+    const stopAll = () => { clearTimeout(timer); ctls.forEach((c) => c.abort()) }
+    signal.addEventListener('abort', stopAll, { once: true })
+    const start = (providerId: number | undefined) => {
+      const c = new AbortController(); ctls.push(c); running++
+      runAi({ ...body, providerId }, c.signal, onEvent).then(
+        (r) => { if (done) return; done = true; stopAll(); resolve(r) },
+        (e) => {
+          lastErr = e
+          if (--running > 0 || done) return
+          // the first model failed outright: try the other one at once instead of waiting
+          if (ctls.length === 1 && !signal.aborted && lane !== 0) { clearTimeout(timer); start(fast); return }
+          done = true; stopAll(); reject(lastErr)
+        },
+      )
+    }
+    const timer = setTimeout(() => { if (!done && ctls.length === 1) start(fast) }, afterMs)
+    start(primary)
+  })
+}
+
+/** Runs fn over items with at most `limit` running at once; results keep the item order. */
+export async function pool<T, R>(items: T[], limit: number, fn: (item: T, index: number, worker: number) => Promise<R>): Promise<PromiseSettledResult<R>[]> {
+  const out: PromiseSettledResult<R>[] = new Array(items.length)
+  let next = 0
+  const worker = async (w: number) => {
+    while (next < items.length) {
+      const i = next++
+      try { out[i] = { status: 'fulfilled', value: await fn(items[i], i, w) } } catch (reason) { out[i] = { status: 'rejected', reason } }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, (_, w) => worker(w)))
+  return out
+}
+
+/** The AI models this teacher can choose from (enabled ones, best first). */
+export function useProviders() {
+  const [list, setList] = useState<AiProviderOption[]>([])
+  useEffect(() => { api<AiProviderOption[]>('/ai/providers').then(setList).catch(() => {}) }, [])
+  return list
+}

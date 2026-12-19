@@ -1,0 +1,157 @@
+// Types shared by client and server.
+
+export type QType = 'mcq' | 'cq' | 'short' | 'broad' | 'fill' | 'tf'
+export type Difficulty = '' | 'easy' | 'medium' | 'hard'
+
+export interface QItem { id: string; text: string; marks?: number }
+export interface QMeta { className: string; subject: string; chapter: string; difficulty: Difficulty; tags: string[] }
+
+export interface Question {
+  id: string
+  type: QType
+  stem: string
+  items: QItem[]
+  answer: string
+  marks: number
+  meta: QMeta
+  /** true: board mixed Bangla-English math style; undefined: follow the subject's setting */
+  mixed?: boolean
+  /** a drawing (geometry figure, graph) as SVG; always cleaned before it is shown */
+  figure?: string
+  source?: string
+  /** set when the question came from AI, used to learn from the user's corrections */
+  aiOriginal?: string
+  /** saved to the bank by itself, before the teacher saved it: the teacher's first save still teaches the AI */
+  aiPending?: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+export const DEFAULT_MARKS: Record<QType, number> = { mcq: 1, cq: 10, short: 2, broad: 5, fill: 1, tf: 1 }
+export const Q_TYPES: QType[] = ['mcq', 'cq', 'short', 'broad', 'fill', 'tf']
+
+export type Role = 'admin' | 'teacher'
+export type PlanKind = 'free' | 'paid' | 'unlimited'
+export interface User {
+  id: number; username: string; name: string; role: Role; active: boolean; dailyAiLimit: number | null
+  phone?: string; email?: string
+  /** new questions go to the shared bank unless the teacher turned this off */
+  autoShare?: boolean
+  /** what the account may do now: a paid plan past its end date counts as free */
+  plan?: PlanKind
+  planKind?: PlanKind
+  planUntil?: number | null
+}
+
+export type ProviderKind = 'anthropic' | 'openai' | 'gemini' | 'custom'
+export interface ProviderInfo {
+  id: number
+  name: string
+  kind: ProviderKind
+  baseUrl: string
+  model: string
+  vision: boolean
+  enabled: boolean
+  isDefault: boolean
+  hasKey: boolean
+  /** set when the server switched the model off for failing too often */
+  autoOffAt?: number | null
+  autoOffReason?: string
+}
+
+export type AiTask = 'extract' | 'generate' | 'analyze' | 'improve' | 'slides' | 'assignment'
+export type ImproveAction = 'similar' | 'answer' | 'fix'
+
+export interface GenerateRequest {
+  className: string
+  subject: string
+  chapter: string
+  type: QType
+  /** how many questions per difficulty level */
+  counts: { easy: number; medium: number; hard: number }
+  notes: string
+}
+
+export interface TaxonomyItem { id: number; kind: 'class' | 'subject' | 'chapter'; name: string; parentId: number | null; mixed: boolean; sort: number }
+
+export interface MemoryRule { id: number; scopeKind: 'global' | 'subject' | 'type' | 'class'; scopeValue: string; text: string; enabled: boolean; createdAt: number }
+export interface MemoryExample { id: number; question: Question; note: string; createdAt: number }
+export interface MemoryCorrection { id: number; userName: string; before: Question; after: Question; note: string; status: 'pending' | 'kept'; createdAt: number }
+
+/** AI JSON output shape (all providers). */
+export interface AiQuestion {
+  type: QType
+  stem: string
+  options: string[]
+  parts: { text: string; marks: number | null }[]
+  answer: string
+  answer_index: number | null
+  marks: number | null
+  continues_previous: boolean
+  difficulty: Difficulty
+  /** SVG drawing for geometry, graphs, circuits; "" when none */
+  figure: string
+}
+export interface AiResult { questions: AiQuestion[]; other_text: string }
+
+/** Slides and assignments: a title and sections (a slide, or a part of the assignment). */
+export interface DocSection { heading: string; points: string[]; text: string; notes: string }
+export interface AiDoc { title: string; subtitle: string; sections: DocSection[]; other_text: string }
+export interface DocRequest { kind: 'slides' | 'assignment'; className: string; subject: string; topic: string; count: number; notes: string; studentName?: string }
+
+export const DOC_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['title', 'subtitle', 'sections', 'other_text'],
+  properties: {
+    title: { type: 'string' },
+    subtitle: { type: 'string' },
+    sections: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['heading', 'points', 'text', 'notes'],
+        properties: { heading: { type: 'string' }, points: { type: 'array', items: { type: 'string' } }, text: { type: 'string' }, notes: { type: 'string' } },
+      },
+    },
+    other_text: { type: 'string' },
+  },
+} as const
+
+export const AI_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['questions', 'other_text'],
+  properties: {
+    questions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['type', 'stem', 'options', 'parts', 'answer', 'answer_index', 'marks', 'continues_previous', 'difficulty', 'figure'],
+        properties: {
+          type: { type: 'string', enum: ['mcq', 'cq', 'short', 'broad', 'fill', 'tf'] },
+          stem: { type: 'string' },
+          options: { type: 'array', items: { type: 'string' } },
+          parts: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['text', 'marks'],
+              properties: { text: { type: 'string' }, marks: { type: ['number', 'null'] } },
+            },
+          },
+          answer: { type: 'string' },
+          answer_index: { type: ['integer', 'null'] },
+          marks: { type: ['number', 'null'] },
+          continues_previous: { type: 'boolean' },
+          difficulty: { type: 'string', enum: ['', 'easy', 'medium', 'hard'] },
+          figure: { type: 'string' },
+        },
+      },
+    },
+    other_text: { type: 'string' },
+  },
+} as const

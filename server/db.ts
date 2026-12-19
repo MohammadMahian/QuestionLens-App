@@ -1,0 +1,221 @@
+import { DatabaseSync } from 'node:sqlite'
+import { mkdirSync } from 'node:fs'
+import { dirname } from 'node:path'
+
+const file = process.env.QL_DB ?? 'data/questionlens.db'
+if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true })
+
+export const db = new DatabaseSync(file)
+db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  name TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('admin','teacher')),
+  active INTEGER NOT NULL DEFAULT 1,
+  daily_ai_limit INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS providers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('anthropic','openai','gemini','custom')),
+  base_url TEXT NOT NULL DEFAULT '',
+  api_key_enc TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL,
+  vision INTEGER NOT NULL DEFAULT 1,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS questions (
+  id TEXT PRIMARY KEY,
+  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  shared INTEGER NOT NULL DEFAULT 0,
+  data TEXT NOT NULL,
+  class_name TEXT NOT NULL DEFAULT '',
+  subject TEXT NOT NULL DEFAULT '',
+  type TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS questions_owner ON questions(owner_id);
+CREATE TABLE IF NOT EXISTS papers (
+  id TEXT PRIMARY KEY,
+  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  data TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS profiles (user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS taxonomy (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK (kind IN ('class','subject','chapter')),
+  name TEXT NOT NULL,
+  parent_id INTEGER REFERENCES taxonomy(id) ON DELETE CASCADE,
+  mixed INTEGER NOT NULL DEFAULT 0,
+  sort INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS memory_rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope_kind TEXT NOT NULL CHECK (scope_kind IN ('global','subject','type','class')),
+  scope_value TEXT NOT NULL DEFAULT '',
+  text TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS memory_examples (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  question TEXT NOT NULL,
+  subject TEXT NOT NULL DEFAULT '',
+  type TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS memory_corrections (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  before TEXT NOT NULL,
+  after TEXT NOT NULL,
+  subject TEXT NOT NULL DEFAULT '',
+  type TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','kept')),
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ai_usage (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  provider_id INTEGER,
+  task TEXT NOT NULL,
+  ok INTEGER NOT NULL,
+  tokens_in INTEGER NOT NULL DEFAULT 0,
+  tokens_out INTEGER NOT NULL DEFAULT 0,
+  error TEXT,
+  created_at INTEGER NOT NULL
+);
+`)
+
+// providers.priority: the order in which models are tried when one fails (added after first release)
+if (!(db.prepare('PRAGMA table_info(providers)').all() as { name: string }[]).some((c) => c.name === 'priority'))
+  db.exec('ALTER TABLE providers ADD COLUMN priority INTEGER NOT NULL DEFAULT 100')
+
+// memory_examples.qkey: one sample per question (added after first release). Backfills the key
+// (the question's id, else its stem) and removes the duplicate copies, keeping the oldest.
+if (!(db.prepare('PRAGMA table_info(memory_examples)').all() as { name: string }[]).some((c) => c.name === 'qkey')) {
+  db.exec('ALTER TABLE memory_examples ADD COLUMN qkey TEXT')
+  const rows = db.prepare('SELECT id, question FROM memory_examples ORDER BY id').all() as { id: number; question: string }[]
+  const seen = new Set<string>()
+  const setKey = db.prepare('UPDATE memory_examples SET qkey = ? WHERE id = ?'), drop = db.prepare('DELETE FROM memory_examples WHERE id = ?')
+  db.exec('BEGIN')
+  for (const r of rows) {
+    let key: string
+    try { key = sampleKey(JSON.parse(r.question)) } catch { key = 'row:' + r.id }
+    if (seen.has(key)) drop.run(r.id); else { seen.add(key); setKey.run(key, r.id) }
+  }
+  db.exec('COMMIT')
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS memory_examples_qkey ON memory_examples(qkey)')
+}
+
+// Accounts and plans (added for self sign-up). Teachers the admin made before this keep
+// unlimited use, so nothing changes for them; new sign-ups start on the free plan.
+{
+  const cols = new Set((db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name))
+  if (!cols.has('plan_kind')) {
+    db.exec(`ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT '';
+      ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT '';
+      ALTER TABLE users ADD COLUMN plan_kind TEXT NOT NULL DEFAULT 'free';
+      ALTER TABLE users ADD COLUMN plan_until INTEGER;
+      ALTER TABLE users ADD COLUMN auto_share INTEGER NOT NULL DEFAULT 1;
+      UPDATE users SET plan_kind = 'unlimited';`)
+  }
+  // the admin can give one free teacher more than the free plan allows (NULL = the site's free limit)
+  const ucols2 = new Set((db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name))
+  if (!ucols2.has('free_ai')) db.exec(`ALTER TABLE users ADD COLUMN free_ai INTEGER;
+      ALTER TABLE users ADD COLUMN free_images INTEGER;
+      ALTER TABLE users ADD COLUMN free_papers INTEGER;
+      ALTER TABLE users ADD COLUMN limit_request TEXT NOT NULL DEFAULT '';
+      ALTER TABLE users ADD COLUMN limit_request_at INTEGER;`)
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email COLLATE NOCASE) WHERE email != '';
+    CREATE TABLE IF NOT EXISTS password_resets (
+      token_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL,
+      used INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS subscriptions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      months INTEGER NOT NULL,
+      amount TEXT NOT NULL DEFAULT '',
+      method TEXT NOT NULL,
+      sender TEXT NOT NULL DEFAULT '',
+      trx_id TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+      note TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      decided_at INTEGER
+    );`)
+  // one AI job (a full paper is several calls) counts once; pages sent count against the free page limit
+  const ucols = new Set((db.prepare('PRAGMA table_info(ai_usage)').all() as { name: string }[]).map((c) => c.name))
+  if (!ucols.has('job')) db.exec("ALTER TABLE ai_usage ADD COLUMN job TEXT; ALTER TABLE ai_usage ADD COLUMN images INTEGER NOT NULL DEFAULT 0;")
+}
+
+// Madrasa subjects (added after first release): insert the ones that are missing.
+{
+  const have = new Set((db.prepare("SELECT name FROM taxonomy WHERE kind = 'subject'").all() as { name: string }[]).map((r) => r.name))
+  const max = (db.prepare("SELECT COALESCE(MAX(sort), 0) m FROM taxonomy WHERE kind = 'subject'").get() as { m: number }).m
+  const add = db.prepare("INSERT INTO taxonomy(kind, name, parent_id, mixed, sort) VALUES('subject', ?, NULL, 0, ?)")
+  if (have.size) ['আরবি ১ম পত্র', 'আরবি ২য় পত্র', 'কুরআন মাজিদ ও তাজবিদ', 'হাদিস শরিফ', 'আকাইদ ও ফিকহ']
+    .filter((n) => !have.has(n)).forEach((n, i) => add.run(n, max + 1 + i))
+}
+
+/** The key that makes a memory sample unique: the question's id, or its stem when it has none. */
+export function sampleKey(q: { id?: string; stem?: string }): string {
+  return q.id ? 'id:' + q.id : 'stem:' + String(q.stem ?? '').replace(/\s+/g, ' ').trim()
+}
+
+export function getSetting(key: string): string | undefined {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined
+  return row?.value
+}
+export function setSetting(key: string, value: string) {
+  db.prepare('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value)
+}
+
+/** First run: Bangladesh class/subject list and the base memory rules. */
+export function seedDefaults() {
+  if (getSetting('seeded')) return
+  const now = Date.now()
+  const addT = db.prepare('INSERT INTO taxonomy(kind, name, parent_id, mixed, sort) VALUES(?, ?, NULL, ?, ?)')
+  const classes = ['প্রথম শ্রেণি', 'দ্বিতীয় শ্রেণি', 'তৃতীয় শ্রেণি', 'চতুর্থ শ্রেণি', 'পঞ্চম শ্রেণি', 'ষষ্ঠ শ্রেণি', 'সপ্তম শ্রেণি', 'অষ্টম শ্রেণি', 'নবম শ্রেণি', 'দশম শ্রেণি', 'একাদশ শ্রেণি', 'দ্বাদশ শ্রেণি', 'এসএসসি', 'দাখিল', 'এইচএসসি', 'আলিম', 'ভর্তি পরীক্ষা']
+  classes.forEach((c, i) => addT.run('class', c, 0, i))
+  const subjects: [string, number][] = [
+    ['বাংলা', 0], ['বাংলা ১ম পত্র', 0], ['বাংলা ২য় পত্র', 0], ['English', 0], ['English 1st Paper', 0], ['English 2nd Paper', 0],
+    ['গণিত', 1], ['উচ্চতর গণিত', 1], ['সাধারণ বিজ্ঞান', 0], ['পদার্থবিজ্ঞান', 1], ['রসায়ন', 1], ['জীববিজ্ঞান', 0],
+    ['তথ্য ও যোগাযোগ প্রযুক্তি', 1], ['হিসাববিজ্ঞান', 1], ['ফিন্যান্স ও ব্যাংকিং', 1], ['ব্যবসায় উদ্যোগ', 0],
+    ['বাংলাদেশ ও বিশ্বপরিচয়', 0], ['ইসলাম ও নৈতিক শিক্ষা', 0], ['হিন্দুধর্ম ও নৈতিক শিক্ষা', 0], ['ভূগোল ও পরিবেশ', 0],
+    ['অর্থনীতি', 0], ['পৌরনীতি ও নাগরিকতা', 0], ['কৃষিশিক্ষা', 0], ['সাধারণ জ্ঞান', 0],
+  ]
+  subjects.forEach(([s, mixed], i) => addT.run('subject', s, mixed, i))
+
+  const addR = db.prepare('INSERT INTO memory_rules(scope_kind, scope_value, text, enabled, created_at) VALUES(?, ?, ?, 1, ?)')
+  const rules: [string, string, string][] = [
+    ['global', '', 'প্রশ্ন বাংলাদেশের শিক্ষা বোর্ডের হুবহু ফরমেটে হবে। ভাষা সহজ, স্পষ্ট ও পাঠ্যবই অনুযায়ী হবে।'],
+    ['global', '', 'বাংলা প্রশ্নে বাংলা সংখ্যা (১, ২, ৩) ব্যবহার করবে। তবে মিশ্র ফরমেটের বিষয়ে (গণিত, উচ্চতর গণিত, পদার্থ, রসায়ন, আইসিটি, হিসাববিজ্ঞান ইত্যাদি) সমীকরণ, রাশি, চলক ও সূত্রের ভেতরের সংখ্যা ইংরেজিতে (1, 2, 3, x, y) লিখবে; চারপাশের বাক্য বাংলায় থাকবে।'],
+    ['global', '', 'ভগ্নাংশ a/b আকারে লিখবে (যেমন 1/x, 3/4); সূচক ² ³ বা ^ দিয়ে লিখবে। প্রশ্ন নম্বর বা ক/খ/গ লেবেল প্রশ্নের লেখার ভেতরে দেবে না।'],
+    ['type', 'mcq', 'বহুনির্বাচনি প্রশ্নে ঠিক ৪টি অপশন থাকবে। সাধারণ, বহুপদী সমাপ্তিসূচক (i, ii, iii — নিচের কোনটি সঠিক?) এবং অভিন্ন তথ্যভিত্তিক প্রশ্ন মিশিয়ে দেবে।'],
+    ['type', 'cq', 'সৃজনশীল প্রশ্নে একটি উদ্দীপক এবং ক (জ্ঞান), খ (অনুধাবন), গ (প্রয়োগ), ঘ (উচ্চতর দক্ষতা) অংশ থাকবে; নম্বর ১, ২, ৩, ৪। গণিত ও উচ্চতর গণিতে অংশ ক, খ, গ এবং নম্বর ২, ৪, ৪।'],
+  ]
+  rules.forEach(([k, v, t]) => addR.run(k, v, t, now))
+  setSetting('seeded', '1')
+}

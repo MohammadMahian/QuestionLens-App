@@ -1,0 +1,181 @@
+// Setup, login, profile, question bank, papers, taxonomy (read).
+import { Router } from 'express'
+import { db, getSetting, sampleKey } from '../db.ts'
+import {
+  hashPassword, verifyPassword, createSession, destroySession, requireUser, findUserForLogin, toUser,
+  loginBlocked, noteLoginFail, clearLoginFails, endSessions, sessionToken,
+} from '../auth.ts'
+import { canSavePaper } from '../plan.ts'
+import { noteQuality } from '../ai/health.ts'
+import type { Question, TaxonomyItem } from '../../shared/types.ts'
+
+export const core = Router()
+
+const isSecure = (req: { secure: boolean; headers: Record<string, unknown> }) => req.secure || req.headers['x-forwarded-proto'] === 'https'
+const userCount = () => (db.prepare('SELECT COUNT(*) n FROM users').get() as { n: number }).n
+
+// ---------- setup / auth ----------
+core.get('/setup', (_req, res) => { res.json({ needsSetup: userCount() === 0 }) })
+
+core.post('/setup', (req, res) => {
+  if (userCount() > 0) return void res.status(409).json({ error: 'already_setup' })
+  const { username, password, name } = req.body ?? {}
+  if (!username || !password || String(password).length < 6) return void res.status(400).json({ error: 'invalid' })
+  const r = db.prepare('INSERT INTO users(username, name, password_hash, role, created_at) VALUES(?, ?, ?, ?, ?)')
+    .run(String(username).trim(), String(name || username).trim(), hashPassword(String(password)), 'admin', Date.now())
+  createSession(res, Number(r.lastInsertRowid), isSecure(req))
+  res.json({ ok: true })
+})
+
+core.post('/login', (req, res) => {
+  const { username, password } = req.body ?? {}
+  const key = `${String(username).toLowerCase()}|${req.ip}`
+  if (loginBlocked(key)) return void res.status(429).json({ error: 'too_many' })
+  const row = findUserForLogin(String(username ?? ''))
+  if (!row || !row.active || !verifyPassword(String(password ?? ''), row.password_hash)) {
+    noteLoginFail(key)
+    return void res.status(401).json({ error: 'bad_login' })
+  }
+  clearLoginFails(key)
+  createSession(res, row.id, isSecure(req))
+  res.json({ user: toUser(row) })
+})
+
+core.post('/logout', (req, res) => { destroySession(req, res); res.json({ ok: true }) })
+
+core.get('/me', (req, res) => { res.json({ user: req.user ?? null }) })
+
+core.post('/me/password', requireUser, (req, res) => {
+  const { current, next } = req.body ?? {}
+  const row = findUserForLogin(req.user!.username)!
+  if (!verifyPassword(String(current ?? ''), row.password_hash)) return void res.status(400).json({ error: 'bad_password' })
+  if (String(next ?? '').length < 6) return void res.status(400).json({ error: 'short' })
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(next)), row.id)
+  endSessions(row.id, sessionToken(req)) // other devices must log in with the new password
+  res.json({ ok: true })
+})
+
+// Institution profile (name, address, logo) reused in every paper.
+core.get('/profile', requireUser, (req, res) => {
+  const row = db.prepare('SELECT data FROM profiles WHERE user_id = ?').get(req.user!.id) as { data: string } | undefined
+  res.json(row ? JSON.parse(row.data) : {})
+})
+core.put('/profile', requireUser, (req, res) => {
+  db.prepare('INSERT INTO profiles(user_id, data) VALUES(?, ?) ON CONFLICT(user_id) DO UPDATE SET data = excluded.data')
+    .run(req.user!.id, JSON.stringify(req.body ?? {}))
+  res.json({ ok: true })
+})
+
+// ---------- taxonomy ----------
+core.get('/taxonomy', requireUser, (_req, res) => {
+  const rows = db.prepare('SELECT * FROM taxonomy ORDER BY kind, sort, id').all() as { id: number; kind: TaxonomyItem['kind']; name: string; parent_id: number | null; mixed: number; sort: number }[]
+  res.json(rows.map((r): TaxonomyItem => ({ id: r.id, kind: r.kind, name: r.name, parentId: r.parent_id, mixed: !!r.mixed, sort: r.sort })))
+})
+
+// ---------- question bank ----------
+interface QRow { id: string; owner_id: number; shared: number; data: string; owner_name: string }
+const rowToQ = (r: QRow) => ({ ...(JSON.parse(r.data) as Question), ownerId: r.owner_id, ownerName: r.owner_name, shared: !!r.shared })
+
+core.get('/questions', requireUser, (req, res) => {
+  const scope = req.query.scope === 'shared' ? 'shared' : req.query.scope === 'all' && req.user!.role === 'admin' ? 'all' : 'mine'
+  const where = scope === 'mine' ? 'q.owner_id = ?' : scope === 'shared' ? '(q.shared = 1 AND q.owner_id != ?)' : '?'
+  const sql = `SELECT q.*, u.name owner_name FROM questions q JOIN users u ON u.id = q.owner_id WHERE ${where} ORDER BY q.updated_at DESC`
+  const rows = db.prepare(sql).all(scope === 'all' ? 1 : req.user!.id) as unknown as QRow[]
+  res.json(rows.map(rowToQ))
+})
+
+core.post('/questions', requireUser, (req, res) => {
+  const list = (Array.isArray(req.body?.questions) ? req.body.questions : []) as Question[]
+  // new questions are shared by default; the teacher can turn that off in the account page
+  const shared = (req.body?.shared ?? req.user!.autoShare) ? 1 : 0
+  const ins = db.prepare(`INSERT INTO questions(id, owner_id, shared, data, class_name, subject, type, created_at, updated_at)
+    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET data = excluded.data, shared = MAX(questions.shared, excluded.shared), class_name = excluded.class_name, subject = excluded.subject, type = excluded.type, updated_at = excluded.updated_at
+    WHERE questions.owner_id = excluded.owner_id`)
+  // Self-learning (admin can switch it off): a teacher's fix to an AI question is kept at once,
+  // and an AI question saved without any change becomes a sample of good work.
+  const autoLearn = getSetting('auto_learn') !== '0'
+  const corr = db.prepare('INSERT INTO memory_corrections(user_id, before, after, subject, type, status, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)')
+  const sample = db.prepare("INSERT OR IGNORE INTO memory_examples(question, subject, type, note, created_at, qkey) VALUES(?, ?, ?, 'নিজে শেখা: শিক্ষক অপরিবর্তিত রেখে সংরক্ষণ করেছেন', ?, ?)")
+  const known = db.prepare('SELECT data FROM questions WHERE id = ?')
+  // auto: AI questions saved by themselves right after they are made; the teacher has not looked yet,
+  // so nothing is learned now — the teacher's own first save later still counts
+  const auto = !!req.body?.auto
+  const now = Date.now()
+  db.exec('BEGIN')
+  try {
+    for (const q of list) {
+      if (!q?.id || !q.type) continue
+      // Learn from corrections: an AI question the teacher changed before saving.
+      // only the first save of an AI question counts: saving it again must not score or learn twice
+      const row = known.get(q.id) as { data: string } | undefined
+      const firstLook = !row || (JSON.parse(row.data) as { aiPending?: boolean }).aiPending
+      if (q.aiOriginal && firstLook && !auto) {
+        const before = JSON.parse(q.aiOriginal) as Question
+        const changed = before.stem !== q.stem || JSON.stringify(before.items.map((i) => i.text)) !== JSON.stringify(q.items.map((i) => i.text))
+        noteQuality(q.source, changed ? 'edited' : 'kept')
+        if (changed) corr.run(req.user!.id, q.aiOriginal, JSON.stringify({ ...q, aiOriginal: undefined }), q.meta.subject, q.type, autoLearn ? 'kept' : 'pending', now)
+        else if (autoLearn) sample.run(JSON.stringify({ ...q, aiOriginal: undefined }), q.meta.subject, q.type, now, sampleKey(q))
+      }
+      const clean = { ...q, aiOriginal: undefined, aiPending: auto && q.aiOriginal ? true : undefined, updatedAt: now }
+      ins.run(q.id, req.user!.id, shared, JSON.stringify(clean), q.meta.className, q.meta.subject, q.type, q.createdAt || now, now)
+    }
+    // keep the self-learned samples from growing without limit: newest 300 stay
+    if (autoLearn) db.prepare("DELETE FROM memory_examples WHERE note LIKE 'নিজে শেখা:%' AND id NOT IN (SELECT id FROM memory_examples WHERE note LIKE 'নিজে শেখা:%' ORDER BY id DESC LIMIT 300)").run()
+    db.exec('COMMIT')
+  } catch (e) { db.exec('ROLLBACK'); throw e }
+  res.json({ ok: true, count: list.length })
+})
+
+core.put('/questions/:id', requireUser, (req, res) => {
+  const q = req.body as Question & { shared?: boolean }
+  const r = db.prepare(`UPDATE questions SET data = ?, shared = ?, class_name = ?, subject = ?, type = ?, updated_at = ?
+    WHERE id = ? AND (owner_id = ? OR ? = 'admin')`)
+    .run(JSON.stringify({ ...q, shared: undefined, ownerId: undefined, ownerName: undefined, updatedAt: Date.now() }), q.shared ? 1 : 0, q.meta.className, q.meta.subject, q.type, Date.now(), String(req.params.id), req.user!.id, req.user!.role)
+  res.json({ ok: r.changes > 0 })
+})
+
+core.post('/questions/delete', requireUser, (req, res) => {
+  const ids = (req.body?.ids ?? []) as string[]
+  const del = db.prepare("DELETE FROM questions WHERE id = ? AND (owner_id = ? OR ? = 'admin') RETURNING data")
+  let n = 0
+  for (const id of ids) {
+    const row = del.get(id, req.user!.id, req.user!.role) as { data: string } | undefined
+    if (!row) continue
+    n++
+    // a deleted AI question counts against the model that wrote it
+    try { noteQuality((JSON.parse(row.data) as Question).source, 'deleted') } catch { /* old row */ }
+  }
+  res.json({ ok: true, count: n })
+})
+
+core.post('/questions/share', requireUser, (req, res) => {
+  const ids = (req.body?.ids ?? []) as string[]
+  const up = db.prepare("UPDATE questions SET shared = ? WHERE id = ? AND (owner_id = ? OR ? = 'admin')")
+  for (const id of ids) up.run(req.body?.shared ? 1 : 0, id, req.user!.id, req.user!.role)
+  res.json({ ok: true })
+})
+
+// ---------- papers ----------
+core.get('/papers', requireUser, (req, res) => {
+  const rows = db.prepare('SELECT id, title, updated_at FROM papers WHERE owner_id = ? ORDER BY updated_at DESC').all(req.user!.id)
+  res.json(rows)
+})
+core.get('/papers/:id', requireUser, (req, res) => {
+  const row = db.prepare('SELECT data FROM papers WHERE id = ? AND owner_id = ?').get(String(req.params.id), req.user!.id) as { data: string } | undefined
+  if (!row) return void res.status(404).json({ error: 'not_found' })
+  res.json(JSON.parse(row.data))
+})
+core.put('/papers/:id', requireUser, (req, res) => {
+  if (!canSavePaper(req.user!, String(req.params.id)))
+    return void res.status(402).json({ error: 'plan_papers', message: 'ফ্রি প্ল্যানে একটির বেশি প্রশ্নপত্র সংরক্ষণ করা যায় না — আগেরটি মুছুন বা সাবস্ক্রিপশন নিন' })
+  const title = String(req.body?.title ?? 'প্রশ্নপত্র')
+  db.prepare(`INSERT INTO papers(id, owner_id, title, data, updated_at) VALUES(?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET title = excluded.title, data = excluded.data, updated_at = excluded.updated_at WHERE papers.owner_id = excluded.owner_id`)
+    .run(String(req.params.id), req.user!.id, title, JSON.stringify(req.body ?? {}), Date.now())
+  res.json({ ok: true })
+})
+core.delete('/papers/:id', requireUser, (req, res) => {
+  db.prepare('DELETE FROM papers WHERE id = ? AND owner_id = ?').run(String(req.params.id), req.user!.id)
+  res.json({ ok: true })
+})

@@ -1,0 +1,172 @@
+// Teachers' own accounts: sign up, forgotten password by email, profile, plan and subscription requests.
+import { Router, type Request } from 'express'
+import { randomBytes, createHash } from 'node:crypto'
+import { db, getSetting } from '../db.ts'
+import {
+  hashPassword, verifyPassword, createSession, requireUser, findUserForLogin, toUser, endSessions, sessionToken,
+  type UserRow,
+} from '../auth.ts'
+import { limitsFor, usedToday, prices, paymentInfo, PLAN_MONTHS } from '../plan.ts'
+import { mailReady, sendMail, resetMail } from '../mail.ts'
+
+export const account = Router()
+
+const isSecure = (req: Request) => req.secure || req.headers['x-forwarded-proto'] === 'https'
+const bad = (message: string, error = 'invalid') => ({ error, message })
+
+// ---------- validation ----------
+const USERNAME = /^[a-zA-Z0-9_.]{3,30}$/
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
+/** Bangladeshi mobile: 01XXXXXXXXX (also accepts +880 / 880 and Bangla digits). */
+export function normPhone(v: unknown): string | null {
+  const s = String(v ?? '').replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d))).replace(/[\s-]/g, '').replace(/^\+?880/, '0')
+  return /^01[3-9]\d{8}$/.test(s) ? s : null
+}
+const clean = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max)
+
+// small in-memory throttle: `n` tries per key per window
+const hits = new Map<string, number[]>()
+function tooMany(key: string, n: number, windowMs: number): boolean {
+  const now = Date.now()
+  const list = (hits.get(key) ?? []).filter((t) => now - t < windowMs)
+  list.push(now); hits.set(key, list)
+  return list.length > n
+}
+
+const signupOpen = () => getSetting('signup_open') !== '0'
+account.get('/signup', (_req, res) => { res.json({ open: signupOpen(), mail: mailReady() }) })
+
+// ---------- sign up ----------
+account.post('/signup', (req, res) => {
+  if (!signupOpen()) return void res.status(403).json(bad('নতুন অ্যাকাউন্ট খোলা এখন বন্ধ আছে — অ্যাডমিনের সাথে যোগাযোগ করুন', 'signup_closed'))
+  if (tooMany(`signup|${req.ip}`, 5, 3600_000)) return void res.status(429).json({ error: 'too_many' })
+  const b = req.body ?? {}
+  const name = clean(b.name, 60), username = clean(b.username, 30), email = clean(b.email, 120).toLowerCase()
+  const institution = clean(b.institution, 120), password = String(b.password ?? ''), phone = normPhone(b.phone)
+  if (!name) return void res.status(400).json(bad('নাম লিখুন'))
+  if (!USERNAME.test(username)) return void res.status(400).json(bad('ইউজারনেম ৩–৩০ অক্ষরের হবে: ইংরেজি অক্ষর, সংখ্যা, _ বা .'))
+  if (password.length < 6) return void res.status(400).json(bad('পাসওয়ার্ড অন্তত ৬ অক্ষরের হতে হবে'))
+  if (!phone) return void res.status(400).json(bad('সঠিক মোবাইল নম্বর দিন (যেমন 01712345678)'))
+  if (!EMAIL.test(email)) return void res.status(400).json(bad('সঠিক ইমেইল ঠিকানা দিন'))
+  if (!institution) return void res.status(400).json(bad('প্রতিষ্ঠানের নাম লিখুন'))
+  if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(username)) return void res.status(409).json(bad('এই ইউজারনেম আগেই নেওয়া হয়েছে — অন্যটি দিন', 'duplicate'))
+  if (db.prepare("SELECT 1 FROM users WHERE email = ? COLLATE NOCASE").get(email)) return void res.status(409).json(bad('এই ইমেইল দিয়ে আগেই অ্যাকাউন্ট আছে — লগইন করুন বা পাসওয়ার্ড ভুলে গেলে রিসেট করুন', 'duplicate'))
+  const r = db.prepare(`INSERT INTO users(username, name, password_hash, role, created_at, phone, email, plan_kind, auto_share)
+    VALUES(?, ?, ?, 'teacher', ?, ?, ?, 'free', 1)`).run(username, name, hashPassword(password), Date.now(), phone, email)
+  const id = Number(r.lastInsertRowid)
+  db.prepare('INSERT INTO profiles(user_id, data) VALUES(?, ?)').run(id, JSON.stringify({ institution }))
+  createSession(res, id, isSecure(req))
+  res.json({ user: toUser(db.prepare('SELECT * FROM users WHERE id = ?').get(id) as unknown as UserRow) })
+})
+
+// ---------- forgotten password ----------
+const sha = (s: string) => createHash('sha256').update(s).digest('hex')
+/** Where reset links point: the address the admin set, else the address this request came to. */
+function siteUrl(req: Request): string {
+  const set = (getSetting('site_url') ?? '').replace(/\/+$/, '')
+  return set || `${isSecure(req) ? 'https' : 'http'}://${req.headers.host}`
+}
+
+account.post('/password/forgot', async (req, res) => {
+  const email = clean(req.body?.email, 120).toLowerCase()
+  if (!mailReady()) return void res.json({ ok: true, mail: false })
+  // the same answer whether or not the address has an account, so addresses cannot be tested here
+  if (!EMAIL.test(email) || tooMany(`forgot|${req.ip}`, 5, 3600_000) || tooMany(`forgot|${email}`, 3, 3600_000)) return void res.json({ ok: true, mail: true })
+  const u = db.prepare("SELECT * FROM users WHERE email = ? COLLATE NOCASE AND active = 1").get(email) as UserRow | undefined
+  if (u) {
+    const token = randomBytes(32).toString('base64url')
+    db.prepare('INSERT INTO password_resets(token_hash, user_id, expires_at) VALUES(?, ?, ?)').run(sha(token), u.id, Date.now() + 3600_000)
+    const m = resetMail(u.name, `${siteUrl(req)}/#/reset/${token}`)
+    try { await sendMail(u.email, 'QuestionLens — পাসওয়ার্ড বদলানোর লিংক', m.text, m.html) } catch (e) { console.error('reset mail failed:', (e as Error).message) }
+  }
+  res.json({ ok: true, mail: true })
+})
+
+account.post('/password/reset', (req, res) => {
+  const token = String(req.body?.token ?? ''), password = String(req.body?.password ?? '')
+  if (tooMany(`reset|${req.ip}`, 10, 3600_000)) return void res.status(429).json({ error: 'too_many' })
+  const row = db.prepare('SELECT * FROM password_resets WHERE token_hash = ?').get(sha(token)) as { user_id: number; expires_at: number; used: number } | undefined
+  if (!row || row.used || row.expires_at < Date.now()) return void res.status(400).json(bad('লিংকটি আর কাজ করছে না — আবার "পাসওয়ার্ড ভুলে গেছি" থেকে নতুন লিংক নিন', 'reset_expired'))
+  if (password.length < 6) return void res.status(400).json(bad('পাসওয়ার্ড অন্তত ৬ অক্ষরের হতে হবে'))
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(password), row.user_id)
+  db.prepare('UPDATE password_resets SET used = 1 WHERE user_id = ?').run(row.user_id)
+  endSessions(row.user_id)
+  res.json({ ok: true })
+})
+
+// ---------- own profile ----------
+account.put('/me', requireUser, (req, res) => {
+  const b = req.body ?? {}
+  const name = clean(b.name, 60), email = clean(b.email, 120).toLowerCase()
+  const phone = b.phone === '' && req.user!.role === 'admin' ? '' : normPhone(b.phone)
+  if (!name) return void res.status(400).json(bad('নাম লিখুন'))
+  if (phone === null) return void res.status(400).json(bad('সঠিক মোবাইল নম্বর দিন (যেমন 01712345678)'))
+  if (email && !EMAIL.test(email)) return void res.status(400).json(bad('সঠিক ইমেইল ঠিকানা দিন'))
+  if (!email && req.user!.role !== 'admin') return void res.status(400).json(bad('ইমেইল দিন — পাসওয়ার্ড ভুলে গেলে এতে লিংক যাবে'))
+  if (email && db.prepare('SELECT 1 FROM users WHERE email = ? COLLATE NOCASE AND id != ?').get(email, req.user!.id)) return void res.status(409).json(bad('এই ইমেইল অন্য একটি অ্যাকাউন্টে আছে', 'duplicate'))
+  db.prepare('UPDATE users SET name = ?, phone = ?, email = ? WHERE id = ?').run(name, phone, email, req.user!.id)
+  res.json({ user: toUser(db.prepare('SELECT * FROM users WHERE id = ?').get(req.user!.id) as unknown as UserRow) })
+})
+
+account.put('/me/auto-share', requireUser, (req, res) => {
+  db.prepare('UPDATE users SET auto_share = ? WHERE id = ?').run(req.body?.on ? 1 : 0, req.user!.id)
+  res.json({ ok: true })
+})
+
+account.post('/me/logout-all', requireUser, (req, res) => {
+  endSessions(req.user!.id, sessionToken(req))
+  res.json({ ok: true })
+})
+
+/** Deleting an account keeps its questions: they go to the admin, shared with everyone. */
+account.post('/me/delete', requireUser, (req, res) => {
+  const me = findUserForLogin(req.user!.username)!
+  if (!verifyPassword(String(req.body?.password ?? ''), me.password_hash)) return void res.status(400).json({ error: 'bad_password' })
+  if (me.role === 'admin') return void res.status(400).json(bad('অ্যাডমিন অ্যাকাউন্ট এখান থেকে মোছা যায় না', 'admin'))
+  const admin = db.prepare("SELECT id FROM users WHERE role = 'admin' AND active = 1 ORDER BY id LIMIT 1").get() as { id: number } | undefined
+  if (!admin) return void res.status(500).json({ error: 'server' })
+  db.exec('BEGIN')
+  try {
+    // ids are unique across the bank, so moving the rows cannot collide
+    db.prepare('UPDATE questions SET owner_id = ?, shared = 1 WHERE owner_id = ?').run(admin.id, me.id)
+    db.prepare('DELETE FROM users WHERE id = ?').run(me.id) // papers, profile, sessions and requests go with it
+    db.exec('COMMIT')
+  } catch (e) { db.exec('ROLLBACK'); throw e }
+  res.clearCookie('ql_session', { path: '/' })
+  res.json({ ok: true })
+})
+
+// ---------- plan and subscription ----------
+interface SubRow { id: number; months: number; amount: string; method: string; sender: string; trx_id: string; status: string; note: string; created_at: number; decided_at: number | null }
+const subOut = (r: SubRow) => ({ id: r.id, months: r.months, amount: r.amount, method: r.method, sender: r.sender, trxId: r.trx_id, status: r.status, note: r.note, createdAt: r.created_at, decidedAt: r.decided_at })
+
+account.get('/me/plan', requireUser, (req, res) => {
+  const u = req.user!
+  const papers = (db.prepare('SELECT COUNT(*) n FROM papers WHERE owner_id = ?').get(u.id) as { n: number }).n
+  const requests = (db.prepare('SELECT * FROM subscriptions WHERE user_id = ? ORDER BY id DESC LIMIT 20').all(u.id) as unknown as SubRow[]).map(subOut)
+  const req2 = db.prepare('SELECT limit_request, limit_request_at FROM users WHERE id = ?').get(u.id) as { limit_request: string; limit_request_at: number | null }
+  res.json({ limitRequest: req2.limit_request_at ? { note: req2.limit_request, at: req2.limit_request_at } : null, plan: u.plan, planKind: u.planKind, until: u.planUntil, limits: limitsFor(u.id), used: { ...usedToday(u.id), papers }, prices: prices(), payment: paymentInfo(), requests })
+})
+
+/** A free teacher asks the admin for a higher free limit (one open request at a time). */
+account.post('/me/limit-request', requireUser, (req, res) => {
+  const note = clean(req.body?.note, 300)
+  if (!note) return void res.status(400).json(bad('কেন বেশি লিমিট দরকার, সংক্ষেপে লিখুন'))
+  db.prepare('UPDATE users SET limit_request = ?, limit_request_at = ? WHERE id = ?').run(note, Date.now(), req.user!.id)
+  res.json({ ok: true })
+})
+
+account.post('/me/subscribe', requireUser, (req, res) => {
+  const u = req.user!
+  const months = Number(req.body?.months), method = String(req.body?.method ?? '')
+  const trx = clean(req.body?.trxId, 30).toUpperCase(), sender = normPhone(req.body?.sender)
+  if (!PLAN_MONTHS.includes(months as 1)) return void res.status(400).json(bad('প্ল্যান বাছাই করুন'))
+  if (!['bkash', 'nagad'].includes(method)) return void res.status(400).json(bad('পেমেন্টের মাধ্যম বাছাই করুন'))
+  if (!sender) return void res.status(400).json(bad('যে নম্বর থেকে টাকা পাঠিয়েছেন সেটি সঠিকভাবে দিন'))
+  if (!/^[A-Z0-9]{6,30}$/.test(trx)) return void res.status(400).json(bad('ট্রানজেকশন আইডি (TrxID) সঠিকভাবে দিন'))
+  if (db.prepare("SELECT 1 FROM subscriptions WHERE user_id = ? AND status = 'pending'").get(u.id)) return void res.status(409).json(bad('আগের অনুরোধটি এখনো যাচাই হচ্ছে — অনুমোদনের পর নতুন অনুরোধ দিন', 'pending'))
+  if (db.prepare('SELECT 1 FROM subscriptions WHERE trx_id = ?').get(trx)) return void res.status(409).json(bad('এই TrxID আগেই জমা দেওয়া হয়েছে', 'duplicate'))
+  db.prepare('INSERT INTO subscriptions(user_id, months, amount, method, sender, trx_id, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)')
+    .run(u.id, months, prices()[String(months)] ?? '', method, sender, trx, Date.now())
+  res.json({ ok: true })
+})

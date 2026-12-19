@@ -1,0 +1,55 @@
+export class ApiError extends Error {
+  status: number
+  code: string
+  constructor(status: number, code: string, message: string) { super(message); this.status = status; this.code = code }
+}
+
+export const BASE = (() => {
+  // works when the app is served at a sub-path: index.html sits next to /api via the server
+  const p = location.pathname.replace(/[^/]*$/, '')
+  return `${p}api`
+})()
+
+export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
+  const res = await fetch(BASE + path, {
+    method: opts.method ?? (opts.body !== undefined ? 'POST' : 'GET'),
+    headers: opts.body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    credentials: 'same-origin',
+    signal: opts.signal,
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/login')) window.dispatchEvent(new Event('ql-logout'))
+    throw new ApiError(res.status, data.error ?? 'error', data.message ?? data.error ?? `HTTP ${res.status}`)
+  }
+  return data as T
+}
+
+export const errorText = (e: unknown, lang: 'bn' | 'en' = 'bn'): string => {
+  if (e instanceof ApiError) {
+    const map: Record<string, [string, string]> = {
+      bad_login: ['ইউজারনেম বা পাসওয়ার্ড ভুল', 'Wrong username or password'],
+      too_many: ['অনেকবার ভুল হয়েছে — ১৫ মিনিট পরে চেষ্টা করুন', 'Too many attempts — try again in 15 minutes'],
+      username_taken: ['এই ইউজারনেম আগে থেকেই আছে', 'That username is taken'],
+      forbidden: ['অনুমতি নেই', 'Not allowed'],
+      invalid: ['তথ্য সঠিক নয়', 'Invalid input'],
+      short: ['পাসওয়ার্ড অন্তত ৬ অক্ষরের হতে হবে', 'Password must be at least 6 characters'],
+      bad_password: ['বর্তমান পাসওয়ার্ড ভুল', 'Current password is wrong'],
+      self: ['নিজের অ্যাকাউন্টে এটা করা যাবে না', 'You cannot do this to your own account'],
+      invalid_file: ['ফাইলটি সঠিক নয়', 'Invalid file'],
+      username_required: ['ইউজারনেম দিন', 'Enter a username'],
+      name_required: ['নাম খালি রাখা যাবে না', 'The name cannot be empty'],
+      duplicate: ['এই নামে আগে থেকেই আছে', 'One with this name already exists'],
+      text_required: ['নিয়মের লেখা দিন', 'Write the rule text'],
+      scope_required: ['কোন বিষয়/শ্রেণি/ধরনের জন্য, সেটা বাছাই করুন', 'Choose which subject, class or type it is for'],
+    }
+    // the server's own Bangla message is more exact than the general one for its code
+    if (lang === 'bn' && e.message && e.message !== e.code && !e.message.startsWith('HTTP') && /[\u0980-\u09FF]/.test(e.message)) return e.message
+    const m = map[e.code]
+    if (m) return lang === 'bn' ? m[0] : m[1]
+    return e.message
+  }
+  if (e instanceof TypeError) return lang === 'bn' ? 'সার্ভারে সংযোগ হয়নি' : 'Could not reach the server'
+  return (e as Error)?.message ?? String(e)
+}
