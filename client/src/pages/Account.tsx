@@ -227,7 +227,7 @@ function LimitRequest({ sent, onSent }: { sent: PlanInfo['limitRequest']; onSent
 }
 
 /** What a teacher can buy: unlimited, a limit package (by months) or a credit pack (one price). */
-export interface Offer { kind: 'unlimited' | 'package' | 'credits'; item?: string; title: string; options: { value: string; label: string; price: string }[] }
+export interface Offer { kind: 'unlimited' | 'package' | 'credits'; item?: string; title: string; options: { value: string; label: string; price: string }[]; /** the plan length picked on the page */ initial?: string }
 export const unlimitedOffer = (plan: PlanInfo, t: (bn: string, en: string) => string): Offer => ({
   kind: 'unlimited', title: t('আনলিমিটেড সাবস্ক্রিপশন', 'Unlimited subscription'),
   options: (['1', '6', '12'] as const).map((m) => ({ value: m, label: t(`${uiNum(m)} মাস`, `${m} mo`), price: plan.prices[m] })),
@@ -238,7 +238,7 @@ export function BuyModal({ open, onClose, plan, offer: given, onDone }: { open: 
   const lang = useUi((s) => s.lang)
   const offer = given ?? unlimitedOffer(plan, t)
   const methods = PAY_METHODS.filter((m) => plan.payment[m])
-  const [pick, setPick] = useState(offer.options[0]?.value ?? '1')
+  const [pick, setPick] = useState(offer.options.some((o) => o.value === offer.initial) ? offer.initial! : offer.options[0]?.value ?? '1')
   const months = offer.options.some((o) => o.value === pick) ? pick : offer.options[0]?.value ?? '1'
   const [method, setMethod] = useState<PayMethod | null>(methods.length === 1 ? methods[0] : null)
   const [sender, setSender] = useState('')
@@ -247,6 +247,7 @@ export function BuyModal({ open, onClose, plan, offer: given, onDone }: { open: 
   const price = offer.options.find((o) => o.value === months)?.price ?? ''
   const number = method ? plan.payment[method] : ''
   const name = method ? PAY_NAME[method] : ''
+  const copy = (text: string, done: string) => navigator.clipboard?.writeText(text).then(() => toast(done))
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -259,55 +260,80 @@ export function BuyModal({ open, onClose, plan, offer: given, onDone }: { open: 
       onDone()
     } catch (err) { toast(errorText(err, lang), 'error') } finally { setBusy(false) }
   }
+  const step = (n: number, title: string) => (
+    <h3 className="flex items-center gap-2 text-sm font-semibold"><span className="grid size-5 place-items-center rounded-full bg-slate-900 text-[11px] text-white dark:bg-white dark:text-slate-900">{uiNum(n)}</span>{title}</h3>
+  )
 
   return (
     <Modal open={open} onClose={onClose} title={offer.title}>
       {!methods.length ? (
         <p className="text-sm text-slate-600 dark:text-slate-300">{t('অনলাইনে পেমেন্ট এখনো চালু হয়নি। সাবস্ক্রিপশনের জন্য অ্যাডমিনের সাথে যোগাযোগ করুন।', 'Online payment is not set up yet. Contact the admin to subscribe.')}</p>
       ) : (
-        <form onSubmit={submit} className="space-y-4">
-          <div className={cx('grid gap-2', offer.options.length > 1 ? 'grid-cols-3' : 'grid-cols-1')}>
-            {offer.options.map((o) => (
-              <button key={o.value} type="button" onClick={() => setPick(o.value)} aria-pressed={months === o.value}
-                className={cx('rounded-xl border p-3 text-center transition-colors', months === o.value ? 'border-brand-500 bg-brand-50 ring-2 ring-brand-500/30 dark:bg-brand-500/10' : 'border-slate-200 hover:border-slate-300 dark:border-slate-700')}>
-                <div className="font-semibold">{o.label}</div>
-                <div className="text-sm text-slate-500">{o.price ? `৳${uiNum(o.price)}` : t('দাম শীঘ্রই', 'Price soon')}</div>
-              </button>
-            ))}
-          </div>
-          {/* tap a logo to see that service's number and steps */}
-          <div>
-            <p className="mb-2 text-sm font-medium">{t('কোন মাধ্যমে পাঠাবেন?', 'How will you pay?')}</p>
+        <form onSubmit={submit} className="space-y-6">
+          {offer.options.length > 1 && (
+            <div role="radiogroup" aria-label={t('মেয়াদ', 'Plan length')} className="grid grid-cols-3 gap-2">
+              {offer.options.map((o) => (
+                <button key={o.value} type="button" role="radio" aria-checked={months === o.value} onClick={() => setPick(o.value)}
+                  className={cx('rounded-xl border px-3 py-2 text-left transition-colors', months === o.value ? 'border-slate-900 ring-1 ring-slate-900 dark:border-white dark:ring-white' : 'border-slate-200 hover:border-slate-400 dark:border-slate-700')}>
+                  <div className="text-xs text-slate-500">{o.label}</div>
+                  <div className="font-semibold tabular-nums">৳{uiNum(o.price)}</div>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="space-y-3">
+            {step(1, t('কোন মাধ্যমে টাকা পাঠাবেন?', 'How will you pay?'))}
             <div role="radiogroup" aria-label={t('পেমেন্টের মাধ্যম', 'Payment method')} className="grid grid-cols-3 gap-2">
               {methods.map((m) => (
-                <button key={m} type="button" role="radio" aria-checked={method === m} onClick={() => setMethod(m)}
-                  className={cx('rounded-xl border-2 p-1.5 transition', method === m ? 'border-brand-500 ring-2 ring-brand-500/30' : 'border-transparent opacity-80 hover:opacity-100')}>
-                  <PayLogo method={m} className="h-10 w-full" />
+                <button key={m} type="button" role="radio" aria-checked={method === m} aria-label={PAY_NAME[m]} onClick={() => setMethod(m)}
+                  className={cx('relative grid h-16 place-items-center rounded-xl border bg-white px-3 transition', method === m ? 'border-slate-900 ring-2 ring-slate-900' : 'border-slate-200 hover:border-slate-400 dark:border-slate-600')}>
+                  <PayLogo method={m} className="max-h-10 max-w-full object-contain" />
+                  {method === m && <span className="absolute -right-1.5 -top-1.5 grid size-5 place-items-center rounded-full bg-slate-900 text-white"><Check className="size-3" /></span>}
                 </button>
               ))}
             </div>
           </div>
-          {method && <><ol className="list-decimal space-y-1.5 rounded-lg bg-slate-50 py-3 pl-8 pr-3 text-sm dark:bg-slate-800/60">
-            <li>{t(`${name} অ্যাপ থেকে নিচের নম্বরে `, `In the ${name} app, send `)}<b>{price ? `৳${uiNum(price)}` : t('প্ল্যানের দাম', 'the plan price')}</b>{t(' "Send Money" করুন:', ' with "Send Money" to:')}
-              <span className="ml-1 inline-flex items-center gap-1 font-mono font-semibold">{number}
-                <button type="button" title={t('কপি', 'Copy')} onClick={() => navigator.clipboard?.writeText(number).then(() => toast(t('নম্বর কপি হয়েছে', 'Number copied')))} className="text-slate-400 hover:text-slate-700"><Copy className="size-3.5" /></button></span></li>
-            <li>{t('যে নম্বর থেকে পাঠিয়েছেন তার শেষ ৪ সংখ্যা আর পেমেন্টের পর পাওয়া ট্রানজেকশন আইডি (TrxID) নিচে দিন।', 'Enter the last 4 digits of the number you paid from and the transaction ID (TrxID) you get after paying.')}</li>
-            <li>{t('অ্যাডমিন যাচাই করে অনুমোদন দিলেই চালু হবে।', 'It starts once the admin checks and approves it.')}</li>
-          </ol>
-          {plan.payment.note && <p className="whitespace-pre-line text-sm text-slate-600 dark:text-slate-300">{plan.payment.note}</p>}
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={t('যে নম্বর থেকে পাঠিয়েছেন তার শেষ ৪ সংখ্যা', 'Last 4 digits of the number you paid from')}>{(id) => <Input id={id} type="text" inputMode="numeric" maxLength={4} pattern="[0-9০-৯]{4}" value={sender} onChange={(e) => setSender(e.target.value.replace(/[^0-9০-৯]/g, '').slice(0, 4))} placeholder={t('যেমন ৫৬৭৮', 'e.g. 5678')} required />}</Field>
-            <Field label={t('ট্রানজেকশন আইডি (TrxID)', 'Transaction ID (TrxID)')}>{(id) => <Input id={id} value={trx} onChange={(e) => setTrx(e.target.value.toUpperCase())} autoCapitalize="characters" spellCheck={false} required className="font-mono" />}</Field>
+
+          {method && <>
+            <div className="space-y-3">
+              {step(2, t(`${name} অ্যাপে "Send Money" করুন`, `"Send Money" in the ${name} app`))}
+              <div className="grid grid-cols-2 divide-x divide-slate-200 rounded-xl border border-slate-200 dark:divide-slate-700 dark:border-slate-700">
+                <div className="p-3">
+                  <div className="text-xs text-slate-500">{t('এই নম্বরে', 'To this number')}</div>
+                  <button type="button" onClick={() => copy(number, t('নম্বর কপি হয়েছে', 'Number copied'))} className="mt-0.5 flex items-center gap-1.5 font-mono text-lg font-semibold tracking-wide hover:text-brand-600" title={t('কপি করুন', 'Copy')}>
+                    {number}<Copy className="size-4 text-slate-400" /></button>
+                </div>
+                <div className="p-3">
+                  <div className="text-xs text-slate-500">{t('টাকার পরিমাণ', 'Amount')}</div>
+                  <div className="mt-0.5 text-lg font-semibold tabular-nums">৳{uiNum(price)}</div>
+                </div>
+              </div>
+              {plan.payment.note && <p className="whitespace-pre-line text-sm text-slate-600 dark:text-slate-300">{plan.payment.note}</p>}
+            </div>
+
+            <div className="space-y-3">
+              {step(3, t('পাঠানোর পর এই দুটো লিখুন', 'After paying, fill in these two'))}
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label={t('যে নম্বর থেকে পাঠিয়েছেন, তার শেষ ৪ সংখ্যা', 'Last 4 digits of your number')}>{(id) => <Input id={id} type="text" inputMode="numeric" maxLength={4} pattern="[0-9০-৯]{4}" value={sender} onChange={(e) => setSender(e.target.value.replace(/[^0-9০-৯]/g, '').slice(0, 4))} placeholder={t('যেমন ৫৬৭৮', 'e.g. 5678')} required className="tracking-widest" />}</Field>
+                <Field label={t('ট্রানজেকশন আইডি (TrxID)', 'Transaction ID (TrxID)')} hint={t(`${name}-এর মেসেজে পাবেন`, `In the ${name} message`)}>{(id) => <Input id={id} value={trx} onChange={(e) => setTrx(e.target.value.toUpperCase().replace(/\s/g, ''))} autoCapitalize="characters" spellCheck={false} required className="font-mono" placeholder="8N7A6D5C4B" />}</Field>
+              </div>
+            </div>
+          </>}
+
+          <div className="flex items-center justify-between gap-3 border-t border-slate-200 pt-4 dark:border-slate-700">
+            <p className="text-xs text-slate-500">{t('জমা দেওয়ার পর অ্যাডমিন যাচাই করে চালু করবেন।', 'After you submit, the admin checks it and turns it on.')}</p>
+            <div className="flex shrink-0 gap-2">
+              <Button type="button" onClick={onClose}>{t('বাতিল', 'Cancel')}</Button>
+              <Button type="submit" variant="primary" loading={busy} disabled={!method}>{t('জমা দিন', 'Submit')}</Button>
+            </div>
           </div>
-          <div className="flex justify-end gap-2">
-            <Button type="button" onClick={onClose}>{t('বাতিল', 'Cancel')}</Button>
-            <Button type="submit" variant="primary" loading={busy}>{t('জমা দিন', 'Submit')}</Button>
-          </div></>}
         </form>
       )}
     </Modal>
   )
 }
+
 
 function PasswordCard() {
   const t = useT()
