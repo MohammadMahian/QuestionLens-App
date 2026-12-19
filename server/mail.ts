@@ -1,5 +1,4 @@
 // Sends email through the admin's Gmail account (an App Password, stored encrypted).
-import { existsSync, readFileSync } from 'node:fs'
 import nodemailer from 'nodemailer'
 import { getSetting } from './db.ts'
 import { decrypt } from './auth.ts'
@@ -29,8 +28,6 @@ export async function sendMail(to: string, subject: string, text: string, html: 
   const from = `"${brand()}" <${user}>`
   await t.sendMail({
     from, to, subject, text, html,
-    // the logo travels inside the mail, so it shows without loading outside pictures
-    attachments: html.includes('cid:ql-logo') && LOGO ? [{ filename: 'logo.png', content: LOGO, cid: 'ql-logo', contentDisposition: 'inline' as const }] : [],
     // automatic mail: tells mail programs not to send "out of office" replies back
     headers: { 'Auto-Submitted': 'auto-generated', 'X-Auto-Response-Suppress': 'All' },
   })
@@ -39,8 +36,6 @@ export async function sendMail(to: string, subject: string, text: string, html: 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
 const brand = () => (getSetting('mail_from') || 'QuestionLens').replace(/["\r\n]/g, '')
 const site = () => (getSetting('site_url') ?? '').replace(/\/+$/, '')
-const logoFile = new URL('../client/public/app-icon-192.png', import.meta.url)
-const LOGO = existsSync(logoFile) ? readFileSync(logoFile) : null
 
 const C = { brand: '#4f46e5', ink: '#0f172a', text: '#334155', muted: '#64748b', line: '#e2e8f0', bg: '#f1f5f9', soft: '#eef2ff' }
 const FONT = "'Hind Siliguri','Noto Sans Bengali','Segoe UI',Arial,sans-serif"
@@ -78,15 +73,16 @@ function render(m: Mail): { text: string; html: string } {
   const code = m.code ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:6px 0 18px"><tr><td style="background:${C.soft};border:1px solid #c7d2fe;border-radius:10px;padding:14px 26px;font-family:Consolas,'Courier New',monospace;font-size:32px;font-weight:700;letter-spacing:10px;color:${C.ink}">${esc(m.code)}</td></tr></table>` : ''
   const button = m.button ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:6px 0 18px"><tr><td style="border-radius:8px;background:${C.brand}"><a href="${esc(m.button.url)}" style="display:inline-block;padding:12px 26px;font-family:${FONT};font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:8px">${esc(m.button.label)}</a></td></tr></table>
 <p style="margin:0 0 14px;font-size:13px;line-height:1.6;color:${C.muted}">If the button does not work, open this link in your browser · বোতাম কাজ না করলে এই লিংকটি ব্রাউজারে খুলুন:<br><a href="${esc(m.button.url)}" style="color:${C.brand};word-break:break-all">${esc(m.button.url)}</a></p>` : ''
-  const logo = LOGO ? `<img src="cid:ql-logo" width="36" height="36" alt="" style="display:block;border:0;border-radius:8px">` : ''
+  // the mark is drawn in HTML, not a picture: nothing to attach, nothing blocked by image settings
+  const logo = `<table role="presentation" cellpadding="0" cellspacing="0"><tr><td width="36" height="36" align="center" valign="middle" style="width:36px;height:36px;background:${C.brand};border-radius:8px;font-family:Arial,sans-serif;font-size:20px;font-weight:700;color:#ffffff;line-height:36px">${esc(b.charAt(0).toUpperCase())}</td></tr></table>`
   const never = (lang: 'en' | 'bn') => lang === 'en' ? `${b} will never ask for your password or code by email or phone.` : `${b} কখনো ইমেইল বা ফোনে আপনার পাসওয়ার্ড বা কোড চায় না।`
   const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${esc(m.en.title)}</title></head>
 <body style="margin:0;padding:0;background:${C.bg};font-family:${FONT}">
-<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent">${esc(m.preheader)}</div>
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent">${esc(m.preheader)}${'&#847;&zwnj;&nbsp;'.repeat(90)}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${C.bg}"><tr><td align="center" style="padding:28px 12px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px">
 <tr><td style="padding:0 4px 16px"><table role="presentation" cellpadding="0" cellspacing="0"><tr>
-${logo ? `<td style="padding-right:10px">${logo}</td>` : ''}<td style="font-family:${FONT};font-size:20px;font-weight:700;color:${C.ink}">${esc(b)}</td></tr></table></td></tr>
+<td style="padding-right:10px">${logo}</td><td style="font-family:${FONT};font-size:20px;font-weight:700;color:${C.ink}">${esc(b)}</td></tr></table></td></tr>
 <tr><td style="background:#ffffff;border:1px solid ${C.line};border-top:4px solid ${C.brand};border-radius:12px;padding:30px 28px;font-family:${FONT}">
 <h1 style="margin:0 0 4px;font-size:21px;line-height:1.4;color:${C.ink}">${esc(m.en.title)}</h1>
 <p style="margin:0 0 18px;font-size:16px;font-weight:600;color:${C.muted}">${esc(m.bn.title)}</p>

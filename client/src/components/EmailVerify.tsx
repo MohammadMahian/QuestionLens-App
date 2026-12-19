@@ -47,12 +47,12 @@ export function EmailVerify({ compact = false }: { compact?: boolean }) {
       <p className="flex gap-2 text-sm font-medium"><MailWarning className="mt-0.5 size-4 shrink-0" />
         {user.role === 'admin'
           ? t(`আপনার ইমেইল (${user.email}) এখনো যাচাই হয়নি। যাচাই করলে পাসওয়ার্ড ভুলে গেলে এই ইমেইলে লিংক আসবে।`, `Your email (${user.email}) is not confirmed yet. Confirm it so reset links can reach you.`)
-          : t(`ইমেইল (${user.email}) এখনো যাচাই হয়নি। যাচাই না করা পর্যন্ত AI ব্যবহার করা যাবে না।`, `Your email (${user.email}) is not confirmed yet. AI stays off until it is.`)}</p>
+          : t(`ইমেইল (${user.email}) এখনো যাচাই হয়নি — ইমেইলে আসা ৬ সংখ্যার কোডটি নিচে লিখুন। যাচাই না করা পর্যন্ত AI ব্যবহার করা যাবে না।`, `Your email (${user.email}) is not confirmed yet — type the 6-digit code from the email below. AI stays off until it is.`)}</p>
       <form onSubmit={verify} className="mt-2.5 flex flex-wrap items-center gap-2">
-        {sent && <Input aria-label={t('৬ সংখ্যার কোড', '6-digit code')} placeholder={t('৬ সংখ্যার কোড', '6-digit code')} inputMode="numeric" autoComplete="one-time-code"
-          className="!w-40 tracking-widest" value={code} onChange={(e) => setCode(e.target.value)} autoFocus />}
-        {sent && <Button type="submit" variant="primary" size="sm" disabled={busy || code.trim().length < 6} icon={<MailCheck className="size-4" />}>{t('যাচাই করুন', 'Confirm')}</Button>}
-        <Button type="button" size="sm" variant={sent ? 'ghost' : 'primary'} disabled={busy} onClick={send}>{sent ? t('আবার কোড পাঠান', 'Send again') : t('কোড পাঠান', 'Send code')}</Button>
+        <Input aria-label={t('৬ সংখ্যার কোড', '6-digit code')} placeholder={t('৬ সংখ্যার কোড', '6-digit code')} inputMode="numeric" autoComplete="one-time-code"
+          className="!w-40 tracking-widest" value={code} onChange={(e) => setCode(e.target.value)} />
+        <Button type="submit" variant="primary" size="sm" disabled={busy || code.trim().length < 6} icon={<MailCheck className="size-4" />}>{t('যাচাই করুন', 'Confirm')}</Button>
+        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={send}>{sent ? t('আবার কোড পাঠান', 'Send again') : t('কোড আসেনি? আবার পাঠান', 'No code? Send again')}</Button>
       </form>
     </div>
   )
