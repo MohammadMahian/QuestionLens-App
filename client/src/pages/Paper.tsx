@@ -1,4 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { RichTools } from '../components/RichTools.tsx'
+import { toEditHtml, fromEditDom, plainText } from '../lib/rich.ts'
 import { Printer, FileDown, FileType, Save, FolderOpen, Trash2, Plus, ArrowUp, ArrowDown, X, Bold, Italic, RotateCcw, Image as ImageIcon, Library, FilePlus2, Sigma, Building2, MousePointerClick, Presentation, ArrowLeft, ArrowRight, Minus, Move, Shuffle, Wand2, Copy, Pencil, KeyRound, Share2, CircleDot } from 'lucide-react'
 import type { Question } from '../../../shared/types.ts'
 import { usePaper, usePaperView, BN_FONTS, EN_FONTS, DEFAULT_HEADER, DEFAULT_SETTINGS, newPaperId, type ElementStyle, type PaperHeader, type PaperState } from '../store/paper.ts'
@@ -78,7 +80,8 @@ function EditBox({ value, onDone, inline, className, style }: { value: string; o
   const cancelled = useRef(false)
   useLayoutEffect(() => {
     const el = ref.current!
-    el.innerText = value
+    el.innerHTML = toEditHtml(value)
+    document.execCommand('styleWithCSS', false, 'true') // colours become inline styles we can read back
     el.focus()
     const r = document.createRange(); r.selectNodeContents(el); r.collapse(false)
     const s = getSelection(); s?.removeAllRanges(); s?.addRange(r)
@@ -86,7 +89,11 @@ function EditBox({ value, onDone, inline, className, style }: { value: string; o
   const Tag = inline ? 'span' : 'div'
   return (
     <Tag ref={ref as never} contentEditable suppressContentEditableWarning data-editing className={cx(className, 'whitespace-pre-wrap')} style={style}
-      onBlur={() => onDone(cancelled.current ? null : ref.current!.innerText.replace(/\n+$/, ''))}
+      onBlur={(e) => {
+        // the colour tools keep the edit open while the teacher picks a colour
+        if ((e.relatedTarget as HTMLElement | null)?.closest?.('[data-rich-tools]')) return
+        onDone(cancelled.current ? null : fromEditDom(ref.current!))
+      }}
       onKeyDown={(e) => {
         if (e.key === 'Escape') { cancelled.current = true; ref.current!.blur() }
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) ref.current!.blur()
@@ -285,6 +292,7 @@ export function PaperPage() {
               <IconButton label={t('ইটালিক', 'Italic')} className={selStyle.italic ? '!bg-slate-200 dark:!bg-slate-700' : ''} onClick={() => applyStyle({ italic: !selStyle.italic })}><Italic className="size-4" /></IconButton>
               <IconButton label={t('এই অংশের ফরমেট মুছুন', 'Clear this format')} onClick={() => { const { [selected]: _x, ...rest } = p.styles; p.set({ styles: rest }) }}><RotateCcw className="size-4" /></IconButton>
             </>}
+            <RichTools />
             <Button size="sm" variant="ghost" onMouseDown={(e) => e.preventDefault()} onClick={insertFraction} title={t('ভগ্নাংশ বসান', 'Insert fraction')}>
               <span className="frac !text-xs"><span>ক</span><span>খ</span></span>{t('ভগ্নাংশ', 'Fraction')}
             </Button>
@@ -1133,7 +1141,7 @@ export function paperToText(p: PaperState, answersOnly = false): string {
     line([h.institution, h.examName, h.subject, h.setCode && `সেট: ${h.setCode}`].filter(Boolean).join(' — '))
     line(p.texts['l:answers'] ?? 'উত্তরমালা')
     sections.forEach((sec) => sec.questions.forEach((q, i) => line(questionLabel(s, sec, i, q), ' ', answerText(q))))
-    return out.join('\n')
+    return plainText(out.join('\n'))
   }
   if (h.institution) line(h.institution)
   if (h.address) line(h.address)
@@ -1157,5 +1165,5 @@ export function paperToText(p: PaperState, answersOnly = false): string {
     line(p.texts['l:answers'] ?? 'উত্তরমালা')
     sections.forEach((sec) => sec.questions.forEach((q, i) => line(questionLabel(s, sec, i, q), ' ', answerText(q))))
   }
-  return out.join('\n')
+  return plainText(out.join('\n'))
 }

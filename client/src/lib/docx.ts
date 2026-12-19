@@ -2,11 +2,12 @@
 // Bangla runs use the chosen Bangla font (converted to Bijoy for SutonnyMJ), other runs the
 // English font, and fractions become real Word equations (OMML) so they stay editable.
 import { svgToPng } from './figure.ts'
-import { Document, Packer, Paragraph, TextRun, ImageRun, AlignmentType, TabStopType, SectionType, Math as OMath, MathRun, MathFraction, BorderStyle, Tab, Table, TableRow, TableCell, WidthType, type ParagraphChild } from 'docx'
+import { Document, Packer, Paragraph, TextRun, ShadingType, UnderlineType, ImageRun, AlignmentType, TabStopType, SectionType, Math as OMath, MathRun, MathFraction, BorderStyle, Tab, Table, TableRow, TableCell, WidthType, type ParagraphChild } from 'docx'
 import type { Question } from '../../../shared/types.ts'
 import type { PaperState, ElementStyle } from '../store/paper.ts'
 import { segments, boardText } from './format.ts'
 import { splitRuns, unicodeToBijoy } from './bijoy.ts'
+import { richRuns, hasRich, type RichStyle } from './rich.ts'
 import { buildSections, questionLabel, sectionLabel, paperTotal, isMixed, shortOptions, answerText, LETTERS_BN } from './paperModel.ts'
 import { numerals } from './util.ts'
   /** A real tab element (<w:tab/>). A tab character inside the text is ignored by older Word (2007), which runs the options together. */ const TAB = () => new TextRun({ children: [new Tab()] })
@@ -15,9 +16,16 @@ const PAGE_W = 11906, PAGE_H = 16838, MX = 850, MY = 794
 const CONTENT_W = PAGE_W - 2 * MX
 const IND = 420 // hanging indent for question numbers (twips)
 
-interface RunOpts { bn: string; en: string; size: number; bold?: boolean; italic?: boolean; mixed?: boolean }
+interface RunOpts { bn: string; en: string; size: number; bold?: boolean; italic?: boolean; mixed?: boolean; rich?: RichStyle | null }
 
 function runs(text: string, o: RunOpts): ParagraphChild[] {
+  // words the teacher coloured / highlighted / made bold keep that look in Word
+  if (hasRich(text)) return richRuns(text).flatMap((r) => runs(r.text, { ...o, rich: r.style, bold: o.bold || r.style?.bold, italic: o.italic || r.style?.italic }))
+  const look = o.rich ? {
+    ...(o.rich.color ? { color: o.rich.color.slice(1).toUpperCase() } : {}),
+    ...(o.rich.highlight ? { shading: { type: ShadingType.CLEAR, color: 'auto', fill: o.rich.highlight.slice(1).toUpperCase() } } : {}),
+    ...(o.rich.underline ? { underline: { type: UnderlineType.SINGLE } } : {}),
+  } : {}
   const out: ParagraphChild[] = []
   const AR_FONT = 'Traditional Arabic' // Word falls back to another Arabic font when it is missing
   const font = (f: string) => ({ ascii: f, hAnsi: f, cs: f, eastAsia: f })
@@ -30,7 +38,7 @@ function runs(text: string, o: RunOpts): ParagraphChild[] {
       }
       for (const r of splitRuns(seg.text)) {
         if (r.kind === 'ar') {
-          out.push(new TextRun({ text: r.text, rightToLeft: true, font: font(AR_FONT), size: Math.round(o.size * 1.15), sizeComplexScript: Math.round(o.size * 1.15), bold: o.bold, boldComplexScript: o.bold }))
+          out.push(new TextRun({ text: r.text, rightToLeft: true, font: font(AR_FONT), size: Math.round(o.size * 1.15), sizeComplexScript: Math.round(o.size * 1.15), bold: o.bold, boldComplexScript: o.bold, ...look }))
           continue
         }
         const bn = r.kind === 'bn'
@@ -38,7 +46,7 @@ function runs(text: string, o: RunOpts): ParagraphChild[] {
           text: bn && o.bn === 'SutonnyMJ' ? unicodeToBijoy(r.text) : r.text,
           font: font(bn ? o.bn : o.en),
           size: bn ? o.size : Math.round(o.size * 0.92), sizeComplexScript: o.size,
-          bold: o.bold, boldComplexScript: o.bold, italics: o.italic,
+          bold: o.bold, boldComplexScript: o.bold, italics: o.italic, ...look,
         }))
       }
     }
