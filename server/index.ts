@@ -69,9 +69,11 @@ if (existsSync(dist)) {
   app.get(/^(?!\/api)(?!.*\.[a-z0-9]+$).*/i,(_req, res) => { res.set('Cache-Control', 'no-cache'); res.sendFile(resolve(dist, 'index.html')) })
 }
 
-app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-  console.error(err)
-  if (!res.headersSent) res.status(500).json({ error: 'server' })
+app.use((err: Error & { status?: number; type?: string }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  // a body that is too big or not JSON is the sender's mistake, not a server fault
+  const status = err.status && err.status >= 400 && err.status < 500 ? err.status : 500
+  if (status === 500) console.error(err)
+  if (!res.headersSent) res.status(status).json({ error: status === 413 ? 'too_large' : status === 500 ? 'server' : 'bad_request' })
 })
 
 const port = Number(process.env.PORT ?? 8787)
