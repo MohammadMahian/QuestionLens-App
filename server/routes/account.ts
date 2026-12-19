@@ -6,7 +6,7 @@ import {
   hashPassword, verifyPassword, createSession, requireUser, findUserForLogin, toUser, endSessions, sessionToken,
   type UserRow,
 } from '../auth.ts'
-import { limitsFor, freeLimits, usedToday, prices, paymentInfo, PLAN_MONTHS } from '../plan.ts'
+import { limitsFor, freeLimits, usedToday, prices, paymentInfo, PLAN_MONTHS, packages, creditPacks, activePackage, creditsOf } from '../plan.ts'
 import { mailReady, sendMail, resetMail, codeMail, notifyPasswordChanged } from '../mail.ts'
 
 export const account = Router()
@@ -182,15 +182,16 @@ account.post('/me/delete', requireUser, (req, res) => {
 })
 
 // ---------- plan and subscription ----------
-interface SubRow { id: number; months: number; amount: string; method: string; sender: string; trx_id: string; status: string; note: string; created_at: number; decided_at: number | null }
-const subOut = (r: SubRow) => ({ id: r.id, months: r.months, amount: r.amount, method: r.method, sender: r.sender, trxId: r.trx_id, status: r.status, note: r.note, createdAt: r.created_at, decidedAt: r.decided_at })
+interface SubRow { id: number; kind: string; item_name: string; credits: number; months: number; amount: string; method: string; sender: string; trx_id: string; status: string; note: string; created_at: number; decided_at: number | null }
+const subOut = (r: SubRow) => ({ id: r.id, kind: r.kind, itemName: r.item_name, credits: r.credits, months: r.months, amount: r.amount, method: r.method, sender: r.sender, trxId: r.trx_id, status: r.status, note: r.note, createdAt: r.created_at, decidedAt: r.decided_at })
 
 account.get('/me/plan', requireUser, (req, res) => {
   const u = req.user!
   const papers = (db.prepare('SELECT COUNT(*) n FROM papers WHERE owner_id = ?').get(u.id) as { n: number }).n
   const requests = (db.prepare('SELECT * FROM subscriptions WHERE user_id = ? ORDER BY id DESC LIMIT 20').all(u.id) as unknown as SubRow[]).map(subOut)
   const req2 = db.prepare('SELECT limit_request, limit_request_at FROM users WHERE id = ?').get(u.id) as { limit_request: string; limit_request_at: number | null }
-  res.json({ limitRequest: req2.limit_request_at ? { note: req2.limit_request, at: req2.limit_request_at } : null, plan: u.plan, planKind: u.planKind, until: u.planUntil, limits: limitsFor(u.id), used: { ...usedToday(u.id), papers }, prices: prices(), payment: paymentInfo(), requests })
+  res.json({ limitRequest: req2.limit_request_at ? { note: req2.limit_request, at: req2.limit_request_at } : null, plan: u.plan, planKind: u.planKind, until: u.planUntil, limits: limitsFor(u.id), used: { ...usedToday(u.id), papers }, prices: prices(), payment: paymentInfo(), requests,
+    packages: packages(), creditPacks: creditPacks(), credits: creditsOf(u.id), package: activePackage(u.id) })
 })
 
 /** A free teacher asks the admin for a higher free limit (one open request at a time). */
@@ -203,15 +204,28 @@ account.post('/me/limit-request', requireUser, (req, res) => {
 
 account.post('/me/subscribe', requireUser, (req, res) => {
   const u = req.user!
-  const months = Number(req.body?.months), method = String(req.body?.method ?? '')
+  const kind = ['package', 'credits'].includes(String(req.body?.kind)) ? String(req.body.kind) : 'unlimited'
+  const months = kind === 'credits' ? 0 : Number(req.body?.months), method = String(req.body?.method ?? '')
   const trx = clean(req.body?.trxId, 30).toUpperCase(), sender = normPhone(req.body?.sender)
-  if (!PLAN_MONTHS.includes(months as 1)) return void res.status(400).json(bad('প্ল্যান বাছাই করুন'))
+  // what is bought, as it is now (the admin may change prices or names later)
+  let item = '', itemName = '', credits = 0, amount = prices()[String(months)] ?? ''
+  if (kind === 'package') {
+    const p = packages().find((x) => x.id === String(req.body?.item))
+    if (!p) return void res.status(400).json(bad('প্যাকেজ বাছাই করুন'))
+    item = p.id; itemName = p.name; amount = p.prices[String(months)] ?? ''
+  } else if (kind === 'credits') {
+    const c = creditPacks().find((x) => x.id === String(req.body?.item))
+    if (!c || !c.price) return void res.status(400).json(bad('ক্রেডিট প্যাক বাছাই করুন'))
+    item = c.id; credits = c.credits; amount = c.price
+  }
+  if (kind !== 'credits' && !PLAN_MONTHS.includes(months as 1)) return void res.status(400).json(bad('প্ল্যান বাছাই করুন'))
+  if (kind === 'package' && !amount) return void res.status(400).json(bad('এই প্যাকেজের দাম এখনো ঠিক হয়নি'))
   if (!['bkash', 'nagad'].includes(method)) return void res.status(400).json(bad('পেমেন্টের মাধ্যম বাছাই করুন'))
   if (!sender) return void res.status(400).json(bad('যে নম্বর থেকে টাকা পাঠিয়েছেন সেটি সঠিকভাবে দিন'))
   if (!/^[A-Z0-9]{6,30}$/.test(trx)) return void res.status(400).json(bad('ট্রানজেকশন আইডি (TrxID) সঠিকভাবে দিন'))
   if (db.prepare("SELECT 1 FROM subscriptions WHERE user_id = ? AND status = 'pending'").get(u.id)) return void res.status(409).json(bad('আগের অনুরোধটি এখনো যাচাই হচ্ছে — অনুমোদনের পর নতুন অনুরোধ দিন', 'pending'))
   if (db.prepare('SELECT 1 FROM subscriptions WHERE trx_id = ?').get(trx)) return void res.status(409).json(bad('এই TrxID আগেই জমা দেওয়া হয়েছে', 'duplicate'))
-  db.prepare('INSERT INTO subscriptions(user_id, months, amount, method, sender, trx_id, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)')
-    .run(u.id, months, prices()[String(months)] ?? '', method, sender, trx, Date.now())
+  db.prepare('INSERT INTO subscriptions(user_id, kind, item, item_name, credits, months, amount, method, sender, trx_id, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(u.id, kind, item, itemName, credits, months, amount, method, sender, trx, Date.now())
   res.json({ ok: true })
 })

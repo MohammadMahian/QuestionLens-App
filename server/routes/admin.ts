@@ -5,7 +5,7 @@ import { requireUser, requireAdmin, hashPassword, encrypt, decrypt } from '../au
 import { callAi, listModels, AiError } from '../ai/providers.ts'
 import type { ProviderInfo, MemoryRule, MemoryExample, MemoryCorrection, Question } from '../../shared/types.ts'
 import { modelReport } from '../ai/health.ts'
-import { extendPlan, PLAN_MONTHS } from '../plan.ts'
+import { extendPlan, extendPackage, addCredits, packages, creditPacks, cleanPackages, cleanPacks, PLAN_MONTHS } from '../plan.ts'
 import { mailReady, sendMail, testMail } from '../mail.ts'
 
 export const admin = Router()
@@ -312,6 +312,8 @@ admin.put('/settings', (req, res) => {
   if (b.signupOpen !== undefined) setSetting('signup_open', b.signupOpen ? '1' : '0')
   for (const k of ['free_ai_per_day', 'free_images_per_day', 'free_papers'] as const)
     if (b[k] !== undefined) setSetting(k, String(Math.max(0, Math.floor(Number(b[k])) || 0)))
+  if (b.packages !== undefined) setSetting('packages', JSON.stringify(cleanPackages(b.packages)))
+  if (b.credit_packs !== undefined) setSetting('credit_packs', JSON.stringify(cleanPacks(b.credit_packs)))
   for (const m of PLAN_MONTHS) if (b[`price_${m}`] !== undefined) setSetting(`price_${m}`, String(b[`price_${m}`]).trim().slice(0, 20))
   for (const k of ['pay_bkash', 'pay_nagad', 'pay_note', 'site_url', 'mail_from'] as const)
     if (b[k] !== undefined) setSetting(k, String(b[k]).trim().slice(0, k === 'pay_note' ? 500 : 120))
@@ -327,6 +329,7 @@ admin.get('/plan-settings', (_req, res) => {
     signupOpen: g('signup_open', '1') !== '0',
     free_ai_per_day: g('free_ai_per_day', '3'), free_images_per_day: g('free_images_per_day', '5'), free_papers: g('free_papers', '1'),
     ...Object.fromEntries(PLAN_MONTHS.map((m) => [`price_${m}`, g(`price_${m}`)])),
+    packages: packages(), credit_packs: creditPacks(),
     pay_bkash: g('pay_bkash'), pay_nagad: g('pay_nagad'), pay_note: g('pay_note'),
     site_url: g('site_url'), mail_from: g('mail_from'), mail_user: g('mail_user'), mailPassSet: !!getSetting('mail_pass'), mailReady: mailReady(),
   })
@@ -351,14 +354,18 @@ admin.get('/subscriptions', (_req, res) => {
 })
 admin.post('/subscriptions/:id', (req, res) => {
   const id = Number(req.params.id), action = String(req.body?.action ?? '')
-  const row = db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(id) as { user_id: number; months: number; status: string } | undefined
+  const row = db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(id) as { user_id: number; kind: string; item: string; credits: number; months: number; status: string } | undefined
   if (!row) return fail(res, 'not_found', 404)
   if (row.status !== 'pending') return fail(res, 'done', 409)
   if (!['approve', 'reject'].includes(action)) return fail(res, 'invalid')
   db.exec('BEGIN')
   try {
     db.prepare('UPDATE subscriptions SET status = ?, note = ?, decided_at = ? WHERE id = ?').run(action === 'approve' ? 'approved' : 'rejected', String(req.body?.note ?? '').slice(0, 300), now(), id)
-    if (action === 'approve') extendPlan(row.user_id, row.months)
+    if (action === 'approve') {
+      if (row.kind === 'package') extendPackage(row.user_id, row.item, row.months)
+      else if (row.kind === 'credits') addCredits(row.user_id, row.credits)
+      else extendPlan(row.user_id, row.months)
+    }
     db.exec('COMMIT')
   } catch (e) { db.exec('ROLLBACK'); throw e }
   res.json({ ok: true })

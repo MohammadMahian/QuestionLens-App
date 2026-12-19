@@ -78,7 +78,7 @@ export function CreatePage() {
 function FreeLimitBar() {
   const t = useT()
   const plan = useAuth((x) => x.user?.plan)
-  const [u, setU] = useState<{ used: { ai: number; images: number }; limits: { aiPerDay: number; imagesPerDay: number } } | null>(null)
+  const [u, setU] = useState<{ used: { ai: number; images: number }; limits: { aiPerDay: number; imagesPerDay: number }; credits: number; package: { name: string } | null } | null>(null)
   useEffect(() => {
     if (plan !== 'free') return
     const load = () => api<NonNullable<typeof u>>('/me/plan').then(setU, () => {})
@@ -89,11 +89,12 @@ function FreeLimitBar() {
   if (plan !== 'free' || !u) return null
   const aiLeft = Math.max(0, u.limits.aiPerDay - u.used.ai), imgLeft = Math.max(0, u.limits.imagesPerDay - u.used.images)
   return (
-    <div className={cx('no-print flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border px-4 py-2.5 text-sm', aiLeft ? 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900' : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200')}>
-      <span className="font-medium">{t('ফ্রি প্ল্যান', 'Free plan')}</span>
+    <div className={cx('no-print flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border px-4 py-2.5 text-sm', aiLeft || u.credits ? 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900' : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200')}>
+      <span className="font-medium">{u.package ? u.package.name : t('ফ্রি প্ল্যান', 'Free plan')}</span>
       <span>{t(`আজ AI বাকি: ${uiNum(aiLeft)}/${uiNum(u.limits.aiPerDay)}`, `AI left today: ${aiLeft}/${u.limits.aiPerDay}`)}</span>
       <span>{t(`ছবি বাকি: ${uiNum(imgLeft)}/${uiNum(u.limits.imagesPerDay)}`, `Pictures left: ${imgLeft}/${u.limits.imagesPerDay}`)}</span>
-      <a href="#/plans" className="ml-auto font-medium text-brand-600 hover:underline dark:text-brand-100">{t('আনলিমিটেড নিন', 'Go unlimited')}</a>
+      {u.credits > 0 && <span>{t(`ক্রেডিট: ${uiNum(u.credits)}`, `Credits: ${u.credits}`)}</span>}
+      <a href="#/plans" className="ml-auto font-medium text-brand-600 hover:underline dark:text-brand-100">{t('আরো নিন', 'Get more')}</a>
     </div>
   )
 }

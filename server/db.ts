@@ -179,6 +179,16 @@ if (!(db.prepare('PRAGMA table_info(memory_examples)').all() as { name: string }
       expires_at INTEGER NOT NULL,
       tries INTEGER NOT NULL DEFAULT 0
     );`)
+  // limit packages (set limits for a set price and time) and credits (pay once, use until spent)
+  const ucols4 = new Set((db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name))
+  if (!ucols4.has('credits')) db.exec(`ALTER TABLE users ADD COLUMN package_id TEXT;
+      ALTER TABLE users ADD COLUMN package_until INTEGER;
+      ALTER TABLE users ADD COLUMN credits INTEGER NOT NULL DEFAULT 0;`)
+  const scols = new Set((db.prepare('PRAGMA table_info(subscriptions)').all() as { name: string }[]).map((c) => c.name))
+  if (!scols.has('kind')) db.exec(`ALTER TABLE subscriptions ADD COLUMN kind TEXT NOT NULL DEFAULT 'unlimited';
+      ALTER TABLE subscriptions ADD COLUMN item TEXT NOT NULL DEFAULT '';
+      ALTER TABLE subscriptions ADD COLUMN item_name TEXT NOT NULL DEFAULT '';
+      ALTER TABLE subscriptions ADD COLUMN credits INTEGER NOT NULL DEFAULT 0;`)
 }
 
 // Madrasa subjects (added after first release): insert the ones that are missing.

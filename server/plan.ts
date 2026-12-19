@@ -23,11 +23,61 @@ export const freeLimits = () => ({
   papers: num('free_papers', 1),
 })
 
-/** The free limits for one teacher: the admin's own numbers for them, else the site's. */
+/** A limit package: higher daily limits for a set time (prices for 1, 6 and 12 months; '' = not for sale yet). */
+export interface Package { id: string; name: string; ai: number; images: number; papers: number; prices: Record<string, string> }
+/** A credit pack: paid once, spent only after the day's limits run out (1 AI use or 1 picture = 1 credit). */
+export interface CreditPack { id: string; credits: number; price: string }
+
+const noPrices = () => ({ '1': '', '6': '', '12': '' })
+const DEFAULT_PACKAGES: Package[] = [
+  { id: 'basic', name: 'বেসিক', ai: 10, images: 20, papers: 10, prices: noPrices() },
+  { id: 'standard', name: 'স্ট্যান্ডার্ড', ai: 25, images: 50, papers: 30, prices: noPrices() },
+]
+const DEFAULT_PACKS: CreditPack[] = [{ id: 'c80', credits: 80, price: '' }, { id: 'c200', credits: 200, price: '' }, { id: 'c500', credits: 500, price: '' }]
+function fromSetting<T>(key: string, def: T): T {
+  try { const v = getSetting(key); return v ? JSON.parse(v) as T : def } catch { return def }
+}
+export const packages = () => fromSetting('packages', DEFAULT_PACKAGES)
+export const creditPacks = () => fromSetting('credit_packs', DEFAULT_PACKS)
+
+const int = (v: unknown, max: number) => Math.min(max, Math.max(0, Math.floor(Number(v)) || 0))
+const price = (v: unknown) => String(v ?? '').replace(/[^\d]/g, '').slice(0, 7)
+const slug = (v: unknown, i: number, p: string) => String(v ?? '').replace(/[^a-z0-9_-]/gi, '').slice(0, 20) || `${p}${i + 1}`
+/** The admin's package list, checked: at most 6, names required, ids unique. */
+export function cleanPackages(v: unknown): Package[] {
+  if (!Array.isArray(v)) return packages()
+  const seen = new Set<string>()
+  return v.slice(0, 6).map((p, i) => {
+    let id = slug(p?.id, i, 'p'); while (seen.has(id)) id += 'x'; seen.add(id)
+    return { id, name: String(p?.name ?? '').trim().slice(0, 40) || `প্যাকেজ ${i + 1}`, ai: int(p?.ai, 10000), images: int(p?.images, 10000), papers: int(p?.papers, 10000),
+      prices: Object.fromEntries(PLAN_MONTHS.map((m) => [String(m), price(p?.prices?.[m])])) }
+  })
+}
+export function cleanPacks(v: unknown): CreditPack[] {
+  if (!Array.isArray(v)) return creditPacks()
+  const seen = new Set<string>()
+  return v.slice(0, 6).map((p, i) => {
+    let id = slug(p?.id, i, 'c'); while (seen.has(id)) id += 'x'; seen.add(id)
+    return { id, credits: Math.max(1, int(p?.credits, 100000)), price: price(p?.price) }
+  })
+}
+
+/** The teacher's package while it runs (a package the admin has since removed no longer counts). */
+export function activePackage(userId: number): (Package & { until: number }) | null {
+  const u = db.prepare('SELECT package_id, package_until FROM users WHERE id = ?').get(userId) as { package_id: string | null; package_until: number | null } | undefined
+  if (!u?.package_id || (u.package_until ?? 0) <= Date.now()) return null
+  const p = packages().find((x) => x.id === u.package_id)
+  return p ? { ...p, until: u.package_until! } : null
+}
+export const creditsOf = (userId: number) => (db.prepare('SELECT credits FROM users WHERE id = ?').get(userId) as { credits: number } | undefined)?.credits ?? 0
+
+/** The limits for one teacher: the admin's own numbers for them, else the site's; a running package raises them. */
 export function limitsFor(userId: number) {
   const base = freeLimits()
   const u = db.prepare('SELECT free_ai, free_images, free_papers FROM users WHERE id = ?').get(userId) as { free_ai: number | null; free_images: number | null; free_papers: number | null } | undefined
-  return { aiPerDay: u?.free_ai ?? base.aiPerDay, imagesPerDay: u?.free_images ?? base.imagesPerDay, papers: u?.free_papers ?? base.papers }
+  const own = { aiPerDay: u?.free_ai ?? base.aiPerDay, imagesPerDay: u?.free_images ?? base.imagesPerDay, papers: u?.free_papers ?? base.papers }
+  const pk = activePackage(userId)
+  return pk ? { aiPerDay: Math.max(own.aiPerDay, pk.ai), imagesPerDay: Math.max(own.imagesPerDay, pk.images), papers: Math.max(own.papers, pk.papers) } : own
 }
 
 const startOfDay = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime() }
@@ -57,12 +107,27 @@ export function checkAiLimits(user: User, job: string, pages: number, jobPages =
     throw new AiError('limit', `আজকের AI ব্যবহারের সীমা (${bn(personal)} বার) শেষ — কাল আবার চেষ্টা করুন`)
   if (user.plan !== 'free') return
   const lim = limitsFor(user.id)
-  if (!continuing && used.ai >= lim.aiPerDay)
-    throw new AiError('plan_limit', `ফ্রি প্ল্যানে দিনে ${bn(lim.aiPerDay)} বার AI ব্যবহার করা যায় — আজকের সীমা শেষ। আনলিমিটেড ব্যবহারের জন্য সাবস্ক্রিপশন নিন।`)
+  const where = activePackage(user.id) ? 'আপনার প্যাকেজে' : 'ফ্রি প্ল্যানে'
   // parts of one job run at the same time: the first check covers the pages of the whole job
   const need = continuing ? pages : Math.max(pages, jobPages)
-  if (need && used.images + need > lim.imagesPerDay)
-    throw new AiError('plan_limit', `ফ্রি প্ল্যানে দিনে ${bn(lim.imagesPerDay)}টি ছবি/পাতা দেওয়া যায় — আজ আর ${bn(Math.max(0, lim.imagesPerDay - used.images))}টি বাকি। আনলিমিটেড ব্যবহারের জন্য সাবস্ক্রিপশন নিন।`)
+  // past the day's limits, credits pay: 1 for the AI use, 1 for each extra picture
+  const aiCost = !continuing && used.ai >= lim.aiPerDay ? 1 : 0
+  const imgCost = need ? Math.max(0, Math.min(need, used.images + need - lim.imagesPerDay)) : 0
+  const credits = creditsOf(user.id)
+  if (aiCost + imgCost <= credits) return
+  const more = credits ? ` আপনার ${bn(credits)} ক্রেডিট আছে, এই কাজে দরকার ${bn(aiCost + imgCost)}।` : ''
+  if (aiCost)
+    throw new AiError('plan_limit', `${where} দিনে ${bn(lim.aiPerDay)} বার AI ব্যবহার করা যায় — আজকের সীমা শেষ।${more} আরো ব্যবহারের জন্য সাবস্ক্রিপশন পাতা থেকে প্যাকেজ বা ক্রেডিট নিন।`)
+  throw new AiError('plan_limit', `${where} দিনে ${bn(lim.imagesPerDay)}টি ছবি/পাতা দেওয়া যায় — আজ আর ${bn(Math.max(0, lim.imagesPerDay - used.images))}টি বাকি।${more} আরো ব্যবহারের জন্য সাবস্ক্রিপশন পাতা থেকে প্যাকেজ বা ক্রেডিট নিন।`)
+}
+
+/** Call right before a successful AI call is recorded (no await in between): spends credits for what went past the day's limits. */
+export function spendCredits(user: User, job: string, pages: number) {
+  if (user.plan !== 'free') return
+  const lim = limitsFor(user.id), used = usedToday(user.id)
+  const isNew = !job || !jobOpen(user.id, job)
+  const cost = (isNew && used.ai >= lim.aiPerDay ? 1 : 0) + Math.max(0, Math.min(pages, used.images + pages - lim.imagesPerDay))
+  if (cost) db.prepare('UPDATE users SET credits = MAX(0, credits - ?) WHERE id = ?').run(cost, user.id)
 }
 
 /** Free accounts keep a limited number of saved papers. Saving an existing paper is always allowed. */
@@ -81,6 +146,16 @@ export function prices(): Record<string, string> {
 export function paymentInfo() {
   return { bkash: getSetting('pay_bkash') ?? '', nagad: getSetting('pay_nagad') ?? '', note: getSetting('pay_note') ?? '' }
 }
+
+/** Approving a package adds its months (from today, or from the current end of the same package). */
+export function extendPackage(userId: number, pkgId: string, months: number) {
+  const u = db.prepare('SELECT package_id, package_until FROM users WHERE id = ?').get(userId) as { package_id: string | null; package_until: number | null } | undefined
+  if (!u) return
+  const from = Math.max(Date.now(), u.package_id === pkgId ? u.package_until ?? 0 : 0)
+  const d = new Date(from); d.setMonth(d.getMonth() + months)
+  db.prepare('UPDATE users SET package_id = ?, package_until = ? WHERE id = ?').run(pkgId, d.getTime(), userId)
+}
+export const addCredits = (userId: number, n: number) => db.prepare('UPDATE users SET credits = credits + ? WHERE id = ?').run(n, userId)
 
 /** Approving a request adds its months to the plan (from today, or from the current end if later). */
 export function extendPlan(userId: number, months: number) {

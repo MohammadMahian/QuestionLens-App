@@ -1,7 +1,7 @@
 // AI endpoints for teachers. Keys never leave the server.
 import { Router } from 'express'
 import { db } from '../db.ts'
-import { checkAiLimits } from '../plan.ts'
+import { checkAiLimits, spendCredits } from '../plan.ts'
 import { mailReady } from '../mail.ts'
 import { decrypt, requireUser } from '../auth.ts'
 import { callAi, AiError, type AiImage } from '../ai/providers.ts'
@@ -122,6 +122,7 @@ ai.post('/run', requireUser, async (req, res) => {
         const shape = out.json as { questions?: unknown; sections?: unknown }
         if (!Array.isArray(isDoc ? shape?.sections : shape?.questions)) throw new AiError('bad_output', 'AI থেকে সঠিক উত্তর আসেনি')
         resting.delete(p.id)
+        spendCredits(user, job, pages)
         db.prepare('INSERT INTO ai_usage(user_id, provider_id, task, ok, tokens_in, tokens_out, ms, created_at, job, images) VALUES(?, ?, ?, 1, ?, ?, ?, ?, ?, ?)')
           .run(user.id, p.id, task, out.tokensIn, out.tokensOut, Date.now() - t0, Date.now(), job || null, pages)
         send({ t: 'done', result: out.json, provider: { id: p.id, name: p.name, model: p.model } })

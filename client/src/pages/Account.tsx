@@ -13,7 +13,11 @@ export interface PlanInfo {
   prices: Record<string, string>
   payment: { bkash: string; nagad: string; note: string }
   limitRequest: { note: string; at: number } | null
-  requests: { id: number; months: number; amount: string; method: string; trxId: string; status: string; note: string; createdAt: number }[]
+  packages: { id: string; name: string; ai: number; images: number; papers: number; prices: Record<string, string> }[]
+  creditPacks: { id: string; credits: number; price: string }[]
+  credits: number
+  package: { id: string; name: string; until: number } | null
+  requests: { id: number; kind: string; itemName: string; credits: number; months: number; amount: string; method: string; trxId: string; status: string; note: string; createdAt: number }[]
 }
 
 const date = (ms: number, lang: string) => new Date(ms).toLocaleDateString(lang === 'bn' ? 'bn-BD' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
@@ -133,7 +137,9 @@ export function PlanCard({ plan, reload, noBuy = false }: { plan: PlanInfo; relo
     <Card title={<span className="flex items-center gap-2"><Crown className="size-4.5 text-amber-500" />{t('প্ল্যান', 'Plan')}</span>}>
       <div className="space-y-4 p-5">
         <div className="flex flex-wrap items-center gap-3">
-          {plan.plan === 'free' && <Badge>{t('ফ্রি', 'Free')}</Badge>}
+          {plan.plan === 'free' && !plan.package && <Badge>{t('ফ্রি', 'Free')}</Badge>}
+          {plan.plan === 'free' && plan.package && <><Badge color="brand">{plan.package.name}</Badge><span className="text-sm text-slate-500">{t(`মেয়াদ ${date(plan.package.until, lang)} পর্যন্ত`, `Valid until ${date(plan.package.until, lang)}`)}</span></>}
+          {plan.plan === 'free' && plan.credits > 0 && <Badge color="amber">{t(`${uiNum(plan.credits)} ক্রেডিট`, `${plan.credits} credits`)}</Badge>}
           {plan.plan === 'paid' && <Badge color="green">{t('আনলিমিটেড (সাবস্ক্রিপশন)', 'Unlimited (subscription)')}</Badge>}
           {plan.plan === 'unlimited' && <Badge color="green">{t('আনলিমিটেড', 'Unlimited')}</Badge>}
           {plan.plan === 'paid' && plan.until && <span className="text-sm text-slate-500">{t(`মেয়াদ ${date(plan.until, lang)} পর্যন্ত`, `Valid until ${date(plan.until, lang)}`)}</span>}
@@ -145,18 +151,18 @@ export function PlanCard({ plan, reload, noBuy = false }: { plan: PlanInfo; relo
             {meter(t('আজ AI ব্যবহার (প্রশ্ন, স্লাইড, অ্যাসাইনমেন্ট)', 'AI uses today (questions, slides, assignments)'), plan.used.ai, plan.limits.aiPerDay)}
             {meter(t('আজ ছবি/পাতা', 'Pictures/pages today'), plan.used.images, plan.limits.imagesPerDay)}
             {meter(t('সংরক্ষিত প্রশ্নপত্র', 'Saved papers'), plan.used.papers, plan.limits.papers)}
-            <p className="text-xs text-slate-500">{t('দৈনিক সীমা প্রতিদিন রাত ১২টায় আবার শুরু হয়।', 'Daily limits reset at midnight.')}</p>
+            <p className="text-xs text-slate-500">{t('দৈনিক সীমা প্রতিদিন রাত ১২টায় আবার শুরু হয়।', 'Daily limits reset at midnight.')}{plan.credits > 0 && t(' সীমা শেষ হলে ক্রেডিট থেকে কাটা হবে।', ' Past the limit, credits are used.')}</p>
             <LimitRequest sent={plan.limitRequest} onSent={reload} />
           </div>
         )}
-        {pending && <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">{t('আপনার পেমেন্ট যাচাই হচ্ছে। অ্যাডমিন অনুমোদন দিলেই আনলিমিটেড চালু হবে।', 'Your payment is being checked. Unlimited starts once the admin approves it.')}</p>}
+        {pending && <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">{t('আপনার পেমেন্ট যাচাই হচ্ছে। অ্যাডমিন অনুমোদন দিলেই চালু হবে।', 'Your payment is being checked. It starts once the admin approves it.')}</p>}
         {plan.requests.length > 0 && (
           <details className="text-sm">
             <summary className="cursor-pointer text-slate-500">{t('পেমেন্টের ইতিহাস', 'Payment history')}</summary>
             <ul className="mt-2 divide-y divide-slate-100 dark:divide-slate-800">
               {plan.requests.map((r) => (
                 <li key={r.id} className="flex flex-wrap items-center gap-2 py-2">
-                  <span>{t(`${uiNum(r.months)} মাস`, `${r.months} month${r.months > 1 ? 's' : ''}`)}</span>
+                  <span>{r.kind === 'credits' ? t(`${uiNum(r.credits)} ক্রেডিট`, `${r.credits} credits`) : <>{r.kind === 'package' ? `${r.itemName} · ` : t('আনলিমিটেড · ', 'Unlimited · ')}{t(`${uiNum(r.months)} মাস`, `${r.months} month${r.months > 1 ? 's' : ''}`)}</>}</span>
                   {r.amount && <span className="text-slate-500">৳{uiNum(r.amount)}</span>}
                   <span className="text-slate-500">{r.method === 'bkash' ? 'bKash' : 'Nagad'} · {r.trxId}</span>
                   <span className="ml-auto">{statusBadge(r.status)}</span>
@@ -197,23 +203,32 @@ function LimitRequest({ sent, onSent }: { sent: PlanInfo['limitRequest']; onSent
   )
 }
 
-export function BuyModal({ open, onClose, plan, onDone }: { open: boolean; onClose: () => void; plan: PlanInfo; onDone: () => void }) {
+/** What a teacher can buy: unlimited, a limit package (by months) or a credit pack (one price). */
+export interface Offer { kind: 'unlimited' | 'package' | 'credits'; item?: string; title: string; options: { value: string; label: string; price: string }[] }
+export const unlimitedOffer = (plan: PlanInfo, t: (bn: string, en: string) => string): Offer => ({
+  kind: 'unlimited', title: t('আনলিমিটেড সাবস্ক্রিপশন', 'Unlimited subscription'),
+  options: (['1', '6', '12'] as const).map((m) => ({ value: m, label: t(`${uiNum(m)} মাস`, `${m} mo`), price: plan.prices[m] })),
+})
+
+export function BuyModal({ open, onClose, plan, offer: given, onDone }: { open: boolean; onClose: () => void; plan: PlanInfo; offer?: Offer; onDone: () => void }) {
   const t = useT()
   const lang = useUi((s) => s.lang)
+  const offer = given ?? unlimitedOffer(plan, t)
   const methods = (['bkash', 'nagad'] as const).filter((m) => plan.payment[m])
-  const [months, setMonths] = useState<'1' | '6' | '12'>('1')
+  const [pick, setPick] = useState(offer.options[0]?.value ?? '1')
+  const months = offer.options.some((o) => o.value === pick) ? pick : offer.options[0]?.value ?? '1'
   const [method, setMethod] = useState<'bkash' | 'nagad'>(methods[0] ?? 'bkash')
   const [sender, setSender] = useState('')
   const [trx, setTrx] = useState('')
   const [busy, setBusy] = useState(false)
-  const price = plan.prices[months]
+  const price = offer.options.find((o) => o.value === months)?.price ?? ''
   const number = plan.payment[method]
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     setBusy(true)
     try {
-      await api('/me/subscribe', { body: { months: Number(months), method, sender, trxId: trx } })
+      await api('/me/subscribe', { body: { kind: offer.kind, item: offer.item, months: Number(months), method, sender, trxId: trx } })
       setSender(''); setTrx('')
       toast(t('পেমেন্টের তথ্য জমা হয়েছে — অ্যাডমিন যাচাই করে অনুমোদন দেবেন', 'Payment sent for checking — the admin will approve it'))
       onDone()
@@ -221,17 +236,17 @@ export function BuyModal({ open, onClose, plan, onDone }: { open: boolean; onClo
   }
 
   return (
-    <Modal open={open} onClose={onClose} title={t('আনলিমিটেড সাবস্ক্রিপশন', 'Unlimited subscription')}>
+    <Modal open={open} onClose={onClose} title={offer.title}>
       {!methods.length ? (
         <p className="text-sm text-slate-600 dark:text-slate-300">{t('অনলাইনে পেমেন্ট এখনো চালু হয়নি। সাবস্ক্রিপশনের জন্য অ্যাডমিনের সাথে যোগাযোগ করুন।', 'Online payment is not set up yet. Contact the admin to subscribe.')}</p>
       ) : (
         <form onSubmit={submit} className="space-y-4">
-          <div className="grid grid-cols-3 gap-2">
-            {(['1', '6', '12'] as const).map((m) => (
-              <button key={m} type="button" onClick={() => setMonths(m)} aria-pressed={months === m}
-                className={cx('rounded-xl border p-3 text-center transition-colors', months === m ? 'border-brand-500 bg-brand-50 ring-2 ring-brand-500/30 dark:bg-brand-500/10' : 'border-slate-200 hover:border-slate-300 dark:border-slate-700')}>
-                <div className="font-semibold">{t(`${uiNum(m)} মাস`, `${m} mo`)}</div>
-                <div className="text-sm text-slate-500">{plan.prices[m] ? `৳${uiNum(plan.prices[m])}` : t('দাম শীঘ্রই', 'Price soon')}</div>
+          <div className={cx('grid gap-2', offer.options.length > 1 ? 'grid-cols-3' : 'grid-cols-1')}>
+            {offer.options.map((o) => (
+              <button key={o.value} type="button" onClick={() => setPick(o.value)} aria-pressed={months === o.value}
+                className={cx('rounded-xl border p-3 text-center transition-colors', months === o.value ? 'border-brand-500 bg-brand-50 ring-2 ring-brand-500/30 dark:bg-brand-500/10' : 'border-slate-200 hover:border-slate-300 dark:border-slate-700')}>
+                <div className="font-semibold">{o.label}</div>
+                <div className="text-sm text-slate-500">{o.price ? `৳${uiNum(o.price)}` : t('দাম শীঘ্রই', 'Price soon')}</div>
               </button>
             ))}
           </div>
@@ -241,7 +256,7 @@ export function BuyModal({ open, onClose, plan, onDone }: { open: boolean; onClo
               <span className="ml-1 inline-flex items-center gap-1 font-mono font-semibold">{number}
                 <button type="button" title={t('কপি', 'Copy')} onClick={() => navigator.clipboard?.writeText(number).then(() => toast(t('নম্বর কপি হয়েছে', 'Number copied')))} className="text-slate-400 hover:text-slate-700"><Copy className="size-3.5" /></button></span></li>
             <li>{t('পেমেন্টের পর পাওয়া ট্রানজেকশন আইডি (TrxID) নিচে দিন।', 'Enter the transaction ID (TrxID) you get after paying.')}</li>
-            <li>{t('অ্যাডমিন যাচাই করে অনুমোদন দিলেই আনলিমিটেড চালু হবে।', 'Unlimited starts once the admin checks and approves it.')}</li>
+            <li>{t('অ্যাডমিন যাচাই করে অনুমোদন দিলেই চালু হবে।', 'It starts once the admin checks and approves it.')}</li>
           </ol>
           {plan.payment.note && <p className="whitespace-pre-line text-sm text-slate-600 dark:text-slate-300">{plan.payment.note}</p>}
           <div className="grid gap-3 sm:grid-cols-2">

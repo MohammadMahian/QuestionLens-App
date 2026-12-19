@@ -1,17 +1,20 @@
 // Admin: subscription requests (approve / reject) and the sign-up, free plan, payment and email settings.
 import { useCallback, useEffect, useState } from 'react'
-import { Check, X, Mail, Send } from 'lucide-react'
+import { Check, X, Mail, Send, Plus, Trash2 } from 'lucide-react'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { api, errorText } from '../lib/api.ts'
 import { Badge, Button, Card, Field, Input, Modal, Segmented, Spinner, Switch, Textarea, toast, cx } from '../components/ui.tsx'
 import { fmtDate } from '../lib/util.ts'
 
-interface Sub { id: number; user_id: number; months: number; amount: string; method: string; sender: string; trx_id: string; status: string; note: string; created_at: number; decided_at: number | null; user_name: string; username: string; user_phone: string; plan_kind: string; plan_until: number | null }
+interface Sub { id: number; user_id: number; kind: string; item_name: string; credits: number; months: number; amount: string; method: string; sender: string; trx_id: string; status: string; note: string; created_at: number; decided_at: number | null; user_name: string; username: string; user_phone: string; plan_kind: string; plan_until: number | null }
 interface Settings {
   signupOpen: boolean; free_ai_per_day: string; free_images_per_day: string; free_papers: string
   price_1: string; price_6: string; price_12: string; pay_bkash: string; pay_nagad: string; pay_note: string
   site_url: string; mail_from: string; mail_user: string; mailPassSet: boolean; mailReady: boolean
+  packages: Pkg[]; credit_packs: Pack[]
 }
+interface Pkg { id: string; name: string; ai: number; images: number; papers: number; prices: Record<string, string> }
+interface Pack { id: string; credits: number; price: string }
 
 export function PlansTab() {
   const t = useT()
@@ -39,13 +42,15 @@ function Requests() {
   useEffect(() => { load() }, [load])
   const shown = (list ?? []).filter((s) => only === 'all' || s.status === 'pending')
   const method = (m: string) => (m === 'bkash' ? 'bKash' : 'Nagad')
+  const what = (s: Sub) => s.kind === 'credits' ? t(`${uiNum(s.credits)} ক্রেডিট`, `${s.credits} credits`)
+    : `${s.kind === 'package' ? t(`প্যাকেজ ${s.item_name}`, `Package ${s.item_name}`) : t('আনলিমিটেড', 'Unlimited')} · ${t(`${uiNum(s.months)} মাস`, `${s.months} month(s)`)}`
 
   const run = async () => {
     if (!decide) return
     setBusy(true)
     try {
       await api(`/admin/subscriptions/${decide.sub.id}`, { body: { action: decide.action, note } })
-      toast(decide.action === 'approve' ? t('অনুমোদিত — শিক্ষকের আনলিমিটেড চালু হয়েছে', 'Approved — unlimited is on for the teacher') : t('বাতিল করা হয়েছে', 'Rejected'))
+      toast(decide.action === 'approve' ? t('অনুমোদিত — শিক্ষকের জন্য চালু হয়েছে', 'Approved — it is on for the teacher') : t('বাতিল করা হয়েছে', 'Rejected'))
       setDecide(null); setNote(''); load()
     } catch (e) { toast(errorText(e, lang), 'error') } finally { setBusy(false) }
   }
@@ -61,7 +66,7 @@ function Requests() {
               <div className="min-w-0 flex-1 space-y-0.5">
                 <p className="flex flex-wrap items-center gap-2"><span className="font-medium">{s.user_name}</span><span className="text-sm text-slate-500">@{s.username}</span>
                   {s.status === 'pending' ? <Badge color="amber">{t('অপেক্ষমাণ', 'Pending')}</Badge> : s.status === 'approved' ? <Badge color="green">{t('অনুমোদিত', 'Approved')}</Badge> : <Badge color="red">{t('বাতিল', 'Rejected')}</Badge>}</p>
-                <p className="text-sm">{t(`${uiNum(s.months)} মাস`, `${s.months} month(s)`)}{s.amount && <> · ৳{uiNum(s.amount)}</>} · {method(s.method)}</p>
+                <p className="text-sm">{what(s)}{s.amount && <> · ৳{uiNum(s.amount)}</>} · {method(s.method)}</p>
                 <p className="text-sm text-slate-600 dark:text-slate-300">{t('পাঠিয়েছেন', 'From')} <span className="font-mono">{s.sender}</span> · TrxID <span className="select-all font-mono font-semibold">{s.trx_id}</span></p>
                 <p className="text-xs text-slate-500">{fmtDate(s.created_at, lang)}{s.note && ` · ${s.note}`}</p>
               </div>
@@ -80,7 +85,7 @@ function Requests() {
           footer={<><Button onClick={() => setDecide(null)}>{t('ফিরে যান', 'Back')}</Button><Button variant={decide.action === 'approve' ? 'primary' : 'danger'} loading={busy} onClick={run}>{decide.action === 'approve' ? t('অনুমোদন দিন', 'Approve') : t('বাতিল করুন', 'Reject')}</Button></>}>
           <div className="space-y-3 text-sm">
             <p>{decide.action === 'approve'
-              ? t(`${decide.sub.user_name}-এর ${uiNum(decide.sub.months)} মাসের আনলিমিটেড চালু হবে। আগে ${method(decide.sub.method)}-এ TrxID ${decide.sub.trx_id} দিয়ে টাকা এসেছে কিনা মিলিয়ে নিন।`, `${decide.sub.user_name} gets ${decide.sub.months} month(s) of unlimited use. First check that ${method(decide.sub.method)} shows money with TrxID ${decide.sub.trx_id}.`)
+              ? t(`${decide.sub.user_name} পাবেন: ${what(decide.sub)}। আগে ${method(decide.sub.method)}-এ TrxID ${decide.sub.trx_id} দিয়ে টাকা এসেছে কিনা মিলিয়ে নিন।`, `${decide.sub.user_name} gets: ${what(decide.sub)}. First check that ${method(decide.sub.method)} shows money with TrxID ${decide.sub.trx_id}.`)
               : t('শিক্ষক তার অ্যাকাউন্ট পাতায় কারণটি দেখতে পাবেন।', 'The teacher sees the reason on their account page.')}</p>
             <Field label={t('নোট (ঐচ্ছিক)', 'Note (optional)')}>{(id) => <Input id={id} value={note} onChange={(e) => setNote(e.target.value)} placeholder={decide.action === 'reject' ? t('যেমন: এই TrxID-তে টাকা পাওয়া যায়নি', 'e.g. No money found for this TrxID') : ''} />}</Field>
           </div>
@@ -131,7 +136,7 @@ function SettingsForm() {
         </div>
       </Card>
 
-      <Card title={t('সাবস্ক্রিপশনের দাম ও পেমেন্ট', 'Prices & payment')}>
+      <Card title={t('আনলিমিটেডের দাম ও পেমেন্ট', 'Unlimited prices & payment')}>
         <div className="space-y-4 p-4">
           <div className="grid grid-cols-3 gap-3">
             {(['1', '6', '12'] as const).map((m) => (
@@ -146,6 +151,8 @@ function SettingsForm() {
           <Button variant="primary" loading={busy === 'pay'} onClick={() => save('pay', { price_1: s.price_1, price_6: s.price_6, price_12: s.price_12, pay_bkash: s.pay_bkash, pay_nagad: s.pay_nagad, pay_note: s.pay_note })}>{t('সংরক্ষণ', 'Save')}</Button>
         </div>
       </Card>
+
+      <OffersCard s={s} setS={setS} busy={busy === 'offers'} onSave={() => save('offers', { packages: s.packages, credit_packs: s.credit_packs })} />
 
       <Card title={<span className="flex items-center gap-2"><Mail className="size-4.5 text-slate-400" />{t('ইমেইল (পাসওয়ার্ড রিসেটের জন্য)', 'Email (for password resets)')}</span>} className="xl:col-span-2">
         <div className="space-y-4 p-4">
@@ -178,3 +185,50 @@ function SettingsForm() {
     </div>
   )
 }
+
+/** Limit packages (limits for a price and time) and credit packs (pay once, used past the daily limit). */
+function OffersCard({ s, setS, busy, onSave }: { s: Settings; setS: (v: Settings) => void; busy: boolean; onSave: () => void }) {
+  const t = useT()
+  const setPkg = (i: number, p: Partial<Pkg>) => setS({ ...s, packages: s.packages.map((x, j) => (j === i ? { ...x, ...p } : x)) })
+  const setPack = (i: number, p: Partial<Pack>) => setS({ ...s, credit_packs: s.credit_packs.map((x, j) => (j === i ? { ...x, ...p } : x)) })
+  const n = (v: string) => Math.max(0, Math.floor(Number(v)) || 0)
+  return (
+    <Card title={t('লিমিট প্যাকেজ ও ক্রেডিট', 'Limit packages & credits')} className="xl:col-span-2">
+      <div className="space-y-5 p-4">
+        <div className="space-y-3">
+          <p className="text-sm text-slate-600 dark:text-slate-300">{t('প্যাকেজ: নির্দিষ্ট মেয়াদে বেশি দৈনিক লিমিট। দাম খালি রাখলে শিক্ষকরা কিনতে পারবেন না ("দাম শীঘ্রই" দেখাবে)।', 'Packages: higher daily limits for a time. Empty price = not for sale yet ("Price soon").')}</p>
+          {s.packages.map((p, i) => (
+            <div key={i} className="grid gap-2 rounded-xl border border-slate-200 p-3 sm:grid-cols-4 lg:grid-cols-8 dark:border-slate-700">
+              <Field label={t('নাম', 'Name')}>{(id) => <Input id={id} value={p.name} onChange={(e) => setPkg(i, { name: e.target.value })} maxLength={40} />}</Field>
+              <Field label={t('দিনে AI', 'AI a day')}>{(id) => <Input id={id} type="number" min={0} value={p.ai} onChange={(e) => setPkg(i, { ai: n(e.target.value) })} />}</Field>
+              <Field label={t('দিনে ছবি', 'Pictures a day')}>{(id) => <Input id={id} type="number" min={0} value={p.images} onChange={(e) => setPkg(i, { images: n(e.target.value) })} />}</Field>
+              <Field label={t('প্রশ্নপত্র', 'Papers')}>{(id) => <Input id={id} type="number" min={0} value={p.papers} onChange={(e) => setPkg(i, { papers: n(e.target.value) })} />}</Field>
+              {(['1', '6', '12'] as const).map((m) => (
+                <Field key={m} label={t(`${uiNum(m)} মাস (৳)`, `${m} mo (৳)`)}>{(id) => <Input id={id} inputMode="numeric" value={p.prices[m] ?? ''} placeholder={t('খালি', 'empty')} onChange={(e) => setPkg(i, { prices: { ...p.prices, [m]: e.target.value.replace(/[^\d]/g, '') } })} />}</Field>
+              ))}
+              <div className="flex items-end"><Button size="sm" variant="ghost" icon={<Trash2 className="size-4" />} onClick={() => setS({ ...s, packages: s.packages.filter((_, j) => j !== i) })}>{t('মুছুন', 'Remove')}</Button></div>
+            </div>
+          ))}
+          {s.packages.length < 6 && <Button size="sm" icon={<Plus className="size-4" />} onClick={() => setS({ ...s, packages: [...s.packages, { id: '', name: '', ai: 10, images: 20, papers: 10, prices: { '1': '', '6': '', '12': '' } }] })}>{t('প্যাকেজ যোগ করুন', 'Add package')}</Button>}
+        </div>
+        <div className="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-800">
+          <p className="text-sm text-slate-600 dark:text-slate-300">{t('ক্রেডিট: দৈনিক লিমিট শেষ হলে খরচ হয় — ১ বার AI = ১, ১টি ছবি/পাতা = ১। মেয়াদ নেই।', 'Credits: spent once the daily limit is used up — 1 AI use = 1, 1 picture/page = 1. They never expire.')}</p>
+          <div className="grid gap-2 sm:grid-cols-3">
+            {s.credit_packs.map((c, i) => (
+              <div key={i} className="flex items-end gap-2 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+                <Field label={t('ক্রেডিট', 'Credits')}>{(id) => <Input id={id} type="number" min={1} value={c.credits} onChange={(e) => setPack(i, { credits: n(e.target.value) })} />}</Field>
+                <Field label={t('দাম (৳)', 'Price (৳)')}>{(id) => <Input id={id} inputMode="numeric" value={c.price} placeholder={t('খালি', 'empty')} onChange={(e) => setPack(i, { price: e.target.value.replace(/[^\d]/g, '') })} />}</Field>
+                <IconBtn label={t('মুছুন', 'Remove')} onClick={() => setS({ ...s, credit_packs: s.credit_packs.filter((_, j) => j !== i) })} />
+              </div>
+            ))}
+          </div>
+          {s.credit_packs.length < 6 && <Button size="sm" icon={<Plus className="size-4" />} onClick={() => setS({ ...s, credit_packs: [...s.credit_packs, { id: '', credits: 100, price: '' }] })}>{t('ক্রেডিট প্যাক যোগ করুন', 'Add credit pack')}</Button>}
+        </div>
+        <Button variant="primary" loading={busy} onClick={onSave}>{t('সংরক্ষণ', 'Save')}</Button>
+      </div>
+    </Card>
+  )
+}
+const IconBtn = ({ label, onClick }: { label: string; onClick: () => void }) => (
+  <button type="button" title={label} aria-label={label} onClick={onClick} className="mb-1 rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-red-600 dark:hover:bg-slate-800"><Trash2 className="size-4" /></button>
+)
