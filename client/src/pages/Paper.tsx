@@ -261,8 +261,8 @@ export function PaperPage() {
         </Card>
 
         <div className={cx('min-w-0 space-y-3', view === 'edit' && 'max-lg:hidden')}>
-          {/* font toolbar: one sideways-scrolling row on phones */}
-          <div className="no-print sticky top-14 z-20 flex items-center gap-2 overflow-x-auto max-sm:[&>*]:shrink-0 sm:flex-wrap rounded-xl border border-slate-200 bg-white/95 p-2 shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
+          {/* font toolbar: wraps onto more lines on phones, no sideways scrolling; sticks to the top only on wider screens */}
+          <div className="no-print z-20 flex flex-wrap items-center gap-2 sm:sticky sm:top-14 [&>select]:max-w-full rounded-xl border border-slate-200 bg-white/95 p-2 shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
             {p.questions.length > 0 && <Segmented size="sm" label={t('কী দেখাবে', 'Show')} value={mode} onChange={(v) => { setSelected(null); usePaperView.setState({ mode: v }) }} options={[
               { value: 'paper', label: t('প্রশ্নপত্র', 'Paper') },
               { value: 'answers', label: <span className="flex items-center gap-1"><KeyRound className="size-3.5" />{t('শুধু উত্তরমালা', 'Answer key only')}</span> },
