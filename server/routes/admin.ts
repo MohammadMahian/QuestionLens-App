@@ -333,6 +333,74 @@ admin.get('/stats', (_req, res) => {
   })
 })
 
+/**
+ * Everything the admin should know about, one item per thing, grouped by card. Each item has a key that
+ * changes when the thing changes, so "seen" hides it only until something new happens.
+ */
+type Notice = { key: string; cat: 'pay' | 'ai' | 'limit' | 'feedback' | 'expiry' | 'setup'; tone: 'red' | 'amber' | 'brand'; kind: string; at: number | null; data: Record<string, unknown> }
+const seenKeys = (): string[] => { try { return JSON.parse(getSetting('notice_seen') ?? '[]') } catch { return [] } }
+
+function notices(): Notice[] {
+  const out: Notice[] = []
+  const all = <T,>(sql: string, ...a: (string | number)[]) => db.prepare(sql).all(...a) as T[]
+  for (const p of all<{ id: number; user: string; item_name: string; kind: string; months: number; amount: string; method: string; trx_id: string; sender: string; credits: number; created_at: number }>(
+    "SELECT s.id, u.name user, s.item_name, s.kind, s.months, s.amount, s.method, s.trx_id, s.sender, s.credits, s.created_at FROM subscriptions s JOIN users u ON u.id = s.user_id WHERE s.status = 'pending' ORDER BY s.created_at"))
+    out.push({ key: `pay:${p.id}`, cat: 'pay', tone: 'brand', kind: 'payment', at: p.created_at, data: p })
+  if (!(db.prepare('SELECT COUNT(*) n FROM providers WHERE enabled = 1').get() as { n: number }).n)
+    out.push({ key: 'ai:none', cat: 'ai', tone: 'red', kind: 'no_model', at: null, data: {} })
+  for (const m of all<{ id: number; name: string; model: string; since: number; error: string | null }>(`SELECT p.id, p.name, p.model, f.since,
+      (SELECT substr(error, 1, 120) FROM ai_usage WHERE provider_id = p.id AND ok = 0 ORDER BY created_at DESC LIMIT 1) error
+    FROM providers p JOIN (SELECT u.provider_id, MIN(u.created_at) since FROM ai_usage u
+      WHERE u.ok = 0 AND u.created_at > COALESCE((SELECT MAX(created_at) FROM ai_usage WHERE provider_id = u.provider_id AND ok = 1), 0)
+      GROUP BY u.provider_id) f ON f.provider_id = p.id
+    WHERE p.enabled = 1 AND f.since < ? ORDER BY f.since`, now() - 2 * 86400000))
+    out.push({ key: `ai-stuck:${m.id}:${m.since}`, cat: 'ai', tone: 'red', kind: 'stuck', at: m.since, data: { name: m.name, model: m.model, error: (m.error ?? '').split(':')[0] } })
+  for (const m of all<{ id: number; name: string; model: string; auto_off_at: number; reason: string | null }>('SELECT id, name, model, auto_off_at, auto_off_reason reason FROM providers WHERE enabled = 0 AND auto_off_at IS NOT NULL ORDER BY auto_off_at DESC LIMIT 10'))
+    out.push({ key: `ai-off:${m.id}:${m.auto_off_at}`, cat: 'ai', tone: 'amber', kind: 'auto_off', at: m.auto_off_at, data: { name: m.name, model: m.model, reason: m.reason ?? '' } })
+  const failed = (db.prepare('SELECT COUNT(*) n FROM ai_usage WHERE ok = 0 AND created_at >= ?').get(startOfDay()) as { n: number }).n
+  if (failed >= 3) out.push({ key: `ai-fail:${startOfDay()}`, cat: 'ai', tone: 'amber', kind: 'failed_today', at: null, data: { n: failed } })
+  for (const u of all<{ id: number; name: string; username: string; limit_request: string; limit_request_at: number }>('SELECT id, name, username, limit_request, limit_request_at FROM users WHERE limit_request_at IS NOT NULL ORDER BY limit_request_at'))
+    out.push({ key: `limit:${u.id}:${u.limit_request_at}`, cat: 'limit', tone: 'brand', kind: 'limit_request', at: u.limit_request_at, data: { name: u.name, username: u.username, text: u.limit_request } })
+  for (const x of all<{ id: number; kind: string; title: string; user: string | null; created_at: number }>("SELECT f.id, f.kind, f.title, u.name user, f.created_at FROM feedback f LEFT JOIN users u ON u.id = f.user_id WHERE f.status = 'new' ORDER BY f.created_at DESC LIMIT 50"))
+    out.push({ key: `fb:${x.id}`, cat: 'feedback', tone: x.kind === 'problem' ? 'amber' : 'brand', kind: 'feedback', at: x.created_at, data: x })
+  // plans that end in the next 7 days, or ended in the last 7
+  const names = new Map([...packages(), ...retiredPackages()].map((p) => [p.id, p.name]))
+  const from = now() - 7 * 86400000, to = now() + 7 * 86400000
+  for (const u of all<{ id: number; name: string; plan_kind: string; plan_until: number | null; package_id: string | null; package_until: number | null }>(
+    "SELECT id, name, plan_kind, plan_until, package_id, package_until FROM users WHERE role = 'teacher' AND active = 1 AND ((plan_kind = 'unlimited' AND plan_until BETWEEN ? AND ?) OR (package_id IS NOT NULL AND package_until BETWEEN ? AND ?))", from, to, from, to)) {
+    const unl = u.plan_kind === 'unlimited' && u.plan_until && u.plan_until >= from && u.plan_until <= to
+    const until = (unl ? u.plan_until : u.package_until)!
+    out.push({ key: `exp:${u.id}:${until}`, cat: 'expiry', tone: until < now() ? 'amber' : 'brand', kind: until < now() ? 'expired' : 'expiring', at: until,
+      data: { name: u.name, plan: unl ? 'unlimited' : names.get(u.package_id ?? '') ?? u.package_id, until } })
+  }
+  // site settings that stop something from working
+  if (!mailReady()) out.push({ key: 'set:mail', cat: 'setup', tone: 'red', kind: 'mail', at: null, data: {} })
+  if (!(getSetting('site_url') || process.env.QL_SITE_URL)) out.push({ key: 'set:site', cat: 'setup', tone: 'amber', kind: 'site_url', at: null, data: {} })
+  const pays = ['pay_bkash', 'pay_nagad', 'pay_upay'].filter((k) => !getSetting(k))
+  if (pays.length === 3) out.push({ key: 'set:pay', cat: 'setup', tone: 'red', kind: 'no_pay', at: null, data: {} })
+  else if (pays.length) out.push({ key: `set:pay:${pays.join(',')}`, cat: 'setup', tone: 'amber', kind: 'some_pay', at: null, data: { missing: pays.map((k) => k.slice(4)) } })
+  if (getSetting('signup_open') === '0') out.push({ key: 'set:signup', cat: 'setup', tone: 'amber', kind: 'signup_closed', at: null, data: {} })
+  return out
+}
+
+admin.get('/notices', (_req, res) => {
+  const items = notices()
+  // forget "seen" marks for things that are gone, so the list stays small
+  const live = new Set(items.map((x) => x.key))
+  const seen = seenKeys().filter((k) => live.has(k))
+  setSetting('notice_seen', JSON.stringify(seen))
+  const s = new Set(seen)
+  res.json(items.map((x) => ({ ...x, seen: s.has(x.key) })))
+})
+
+admin.post('/notices/seen', (req, res) => {
+  const keys = (Array.isArray(req.body?.keys) ? req.body.keys : []).map(String).filter((k: string) => /^[\w:,.-]{1,80}$/.test(k)).slice(0, 200)
+  const seen = new Set(seenKeys())
+  for (const k of keys) req.body?.seen === false ? seen.delete(k) : seen.add(k)
+  setSetting('notice_seen', JSON.stringify([...seen].slice(-500)))
+  res.json({ ok: true })
+})
+
 admin.get('/usage/models', (req, res) => {
   res.json(modelReport(Math.min(365, Math.max(1, Number(req.query.days) || 30))))
 })

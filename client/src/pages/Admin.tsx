@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { EmailVerify } from '../components/EmailVerify.tsx'
 import { LayoutDashboard, Users, Bot, Brain, ListTree, Activity, Plus, Trash2, Pencil, PlugZap, Star, Download, Upload, Check, RefreshCw, Sigma, ChevronRight, ShieldCheck, LogOut, UserRound, Library, Search, ChevronUp, ChevronDown, MessageSquareWarning, Menu, KeyRound, Copy, Eye, EyeOff, Crown } from 'lucide-react'
 import { PlansTab } from './AdminPlans.tsx'
+import { AdminNotices } from '../components/AdminNotices.tsx'
 import { Q_TYPES, PROVIDER_CATEGORIES, type ProviderTier, type ProviderCategory, type Question, type MemoryCorrection, type MemoryExample, type MemoryRule, type ProviderInfo, type ProviderKind, type TaxonomyItem, type Role } from '../../../shared/types.ts'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { useAuth, isMixedSubject } from '../store/auth.ts'
@@ -304,39 +305,10 @@ function Dashboard() {
   const saveLimit = async () => {
     try { await api('/admin/settings', { method: 'PUT', body: { defaultAiLimit: Number(limit) || 0 } }); toast(t('সংরক্ষিত', 'Saved')); reload() } catch (e) { toast(errorText(e, lang), 'error') }
   }
-  const go = (x: Tab) => { location.hash = `#/${x}` }
-  const alerts = [
-    ...(s.enabledProviders === 0 ? [{ tone: 'red', text: t('কোনো AI মডেল চালু নেই — শিক্ষকরা প্রশ্ন বানাতে পারবেন না', 'No AI model is on — teachers cannot generate questions'), tab: 'ai' as Tab }] : []),
-    ...(s.stuck ?? []).map((m) => {
-      const days = Math.floor((Date.now() - m.since) / 86400000)
-      const why = (m.error ?? '').split(':')[0]
-      return { tone: 'red', text: t(`"${m.name}" (${m.model}) ${uiNum(days)} দিন ধরে কাজ করছে না${why ? ` (${why})` : ''}। ঠিক করুন বা বন্ধ করুন।`, `"${m.name}" (${m.model}) has not worked for ${days} days${why ? ` (${why})` : ''}. Fix it or switch it off.`), tab: 'ai' as Tab }
-    }),
-    ...s.autoOff.map((m) => ({ tone: 'amber', text: t(`"${m.name}" (${m.model}) বারবার ব্যর্থ হওয়ায় নিজে থেকে বন্ধ হয়েছে`, `"${m.name}" (${m.model}) was switched off after repeated failures`), tab: 'ai' as Tab })),
-    ...(s.pendingSubs ? [{ tone: 'brand', text: t(`${uiNum(s.pendingSubs)}টি পেমেন্ট অনুমোদনের অপেক্ষায়`, `${s.pendingSubs} payment(s) waiting for approval`), tab: 'plans' as Tab }] : []),
-    ...(s.limitRequests ? [{ tone: 'brand', text: t(`${uiNum(s.limitRequests)} জন শিক্ষক বেশি ফ্রি লিমিট চেয়েছেন`, `${s.limitRequests} teacher(s) asked for a higher free limit`), tab: 'users' as Tab }] : []),
-    ...(s.newFeedback ? [{ tone: 'brand', text: t(`${uiNum(s.newFeedback)}টি নতুন মতামত/সমস্যা দেখা হয়নি`, `${s.newFeedback} new feedback not seen yet`), tab: 'feedback' as Tab }] : []),
-    ...(s.aiFailedToday >= 3 ? [{ tone: 'amber', text: t(`আজ ${uiNum(s.aiFailedToday)}টি AI কাজ ব্যর্থ হয়েছে`, `${s.aiFailedToday} AI calls failed today`), tab: 'usage' as Tab }] : []),
-  ]
-  const toneCls: Record<string, string> = {
-    red: 'border-red-200 bg-red-50 text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200',
-    amber: 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200',
-    brand: 'border-brand-200 bg-brand-50 text-brand-800 dark:border-brand-500/30 dark:bg-brand-500/10 dark:text-brand-100',
-  }
   return (
     <div className="space-y-4">
       <EmailVerify />
-      {alerts.length > 0 && (
-        <Card title={t('মনোযোগ দরকার', 'Needs attention')}>
-          <ul className="space-y-2 p-4">
-            {alerts.map((a, i) => (
-              <li key={i}><button type="button" onClick={() => go(a.tab)} className={cx('flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left text-sm', toneCls[a.tone])}>
-                <span>{a.text}</span><span className="shrink-0 text-xs font-medium underline">{t('দেখুন', 'Open')}</span>
-              </button></li>
-            ))}
-          </ul>
-        </Card>
-      )}
+      <AdminNotices />
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         {tile(t('ব্যবহারকারী', 'Users'), s.users, t(`${uiNum(s.activeUsers)} জন সক্রিয়`, `${s.activeUsers} active`))}
         {tile(t('প্রশ্ন', 'Questions'), s.questions, t(`${uiNum(s.sharedQuestions)}টি শেয়ার করা`, `${s.sharedQuestions} shared`))}
