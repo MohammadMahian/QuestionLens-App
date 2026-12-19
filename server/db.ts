@@ -168,6 +168,8 @@ if (!(db.prepare('PRAGMA table_info(memory_examples)').all() as { name: string }
   // one AI job (a full paper is several calls) counts once; pages sent count against the free page limit
   const ucols = new Set((db.prepare('PRAGMA table_info(ai_usage)').all() as { name: string }[]).map((c) => c.name))
   if (!ucols.has('job')) db.exec("ALTER TABLE ai_usage ADD COLUMN job TEXT; ALTER TABLE ai_usage ADD COLUMN images INTEGER NOT NULL DEFAULT 0;")
+  // questions asked for in each call: a job may ask for only so many in all
+  if (!ucols.has('questions')) db.exec('ALTER TABLE ai_usage ADD COLUMN questions INTEGER NOT NULL DEFAULT 0')
   // email check: accounts made before this count as checked; new sign-ups get a 6-digit code by email
   const ucols3 = new Set((db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name))
   if (!ucols3.has('email_verified')) db.exec(`ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0;
@@ -197,6 +199,45 @@ if (!(db.prepare('PRAGMA table_info(memory_examples)').all() as { name: string }
       ALTER TABLE subscriptions ADD COLUMN item TEXT NOT NULL DEFAULT '';
       ALTER TABLE subscriptions ADD COLUMN item_name TEXT NOT NULL DEFAULT '';
       ALTER TABLE subscriptions ADD COLUMN credits INTEGER NOT NULL DEFAULT 0;`)
+  // payment history is the site's accounts: it stays when a teacher's account is deleted (user_id becomes empty)
+  const subUser = (db.prepare('PRAGMA table_info(subscriptions)').all() as { name: string; notnull: number }[]).find((c) => c.name === 'user_id')
+  if (subUser?.notnull) {
+    db.exec('PRAGMA foreign_keys = OFF')
+    db.exec('BEGIN')
+    try {
+      db.exec(`CREATE TABLE subscriptions_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          username TEXT NOT NULL DEFAULT '',
+          months INTEGER NOT NULL,
+          amount TEXT NOT NULL DEFAULT '',
+          method TEXT NOT NULL,
+          sender TEXT NOT NULL DEFAULT '',
+          trx_id TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+          note TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL,
+          decided_at INTEGER,
+          kind TEXT NOT NULL DEFAULT 'unlimited',
+          item TEXT NOT NULL DEFAULT '',
+          item_name TEXT NOT NULL DEFAULT '',
+          credits INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO subscriptions_new(id, user_id, username, months, amount, method, sender, trx_id, status, note, created_at, decided_at, kind, item, item_name, credits)
+          SELECT s.id, s.user_id, COALESCE(u.username, ''), s.months, s.amount, s.method, s.sender, s.trx_id, s.status, s.note, s.created_at, s.decided_at, s.kind, s.item, s.item_name, s.credits
+          FROM subscriptions s LEFT JOIN users u ON u.id = s.user_id;
+        DROP TABLE subscriptions;
+        ALTER TABLE subscriptions_new RENAME TO subscriptions;`)
+      db.exec('COMMIT')
+    } catch (e) { db.exec('ROLLBACK'); throw e } finally { db.exec('PRAGMA foreign_keys = ON') }
+  }
+  // indexes for the lists and checks that run often
+  db.exec(`CREATE INDEX IF NOT EXISTS ai_usage_provider_time ON ai_usage(provider_id, created_at);
+    CREATE INDEX IF NOT EXISTS papers_owner ON papers(owner_id);
+    CREATE INDEX IF NOT EXISTS subscriptions_user ON subscriptions(user_id, status);
+    CREATE INDEX IF NOT EXISTS subscriptions_trx ON subscriptions(trx_id);
+    CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+    CREATE INDEX IF NOT EXISTS questions_shared ON questions(shared, updated_at);`)
 }
 
 // Madrasa subjects (added after first release): insert the ones that are missing.

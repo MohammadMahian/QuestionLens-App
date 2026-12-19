@@ -17,6 +17,12 @@ const app = express()
 app.disable('x-powered-by')
 // QL_TRUST_PROXY = how many proxies stand in front (1 for nginx, 2 for Cloudflare + nginx). Unset = none.
 if (process.env.QL_TRUST_PROXY) app.set('trust proxy', Number(process.env.QL_TRUST_PROXY) || 1)
+// behind a proxy without QL_TRUST_PROXY every visitor looks like the proxy, so limits would hit everyone at once: say so once
+let proxyWarned = !!process.env.QL_TRUST_PROXY
+app.use((req, _res, next) => {
+  if (!proxyWarned && req.headers['x-forwarded-for']) { proxyWarned = true; console.warn('This server is behind a proxy: set QL_TRUST_PROXY=1 (and QL_HTTPS=1 for HTTPS), or login and sign-up limits apply to all visitors together.') }
+  next()
+})
 
 // the page's own inline script (theme before first paint) is allowed by its hash, nothing else inline
 const dist = resolve('dist')

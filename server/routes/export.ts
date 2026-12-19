@@ -58,8 +58,9 @@ exportRoute.post('/pdf', requireUser, async (req, res) => {
   running++; busyUsers.add(uid)
   const token = randomBytes(24).toString('base64url')
   pending.set(token, html)
-  const dir = await realpath(await mkdtemp(join(tmpdir(), 'ql-pdf-'))) // the browser needs the long path, not the 8.3 short one (PC_PAR~1)
+  let dir = ''
   try {
+    dir = await realpath(await mkdtemp(join(tmpdir(), 'ql-pdf-'))) // the browser needs the long path, not the 8.3 short one (PC_PAR~1)
     const out = join(dir, 'paper.pdf')
     const url = `http://127.0.0.1:${req.socket.localPort}/api/export/page/${token}`
     await new Promise<void>((ok, fail) => execFile(exe, [
@@ -79,6 +80,6 @@ exportRoute.post('/pdf', requireUser, async (req, res) => {
   } finally {
     pending.delete(token)
     running--; busyUsers.delete(uid)
-    rm(dir, { recursive: true, force: true }).catch(() => {})
+    if (dir) rm(dir, { recursive: true, force: true }).catch(() => {})
   }
 })

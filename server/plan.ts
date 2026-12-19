@@ -40,7 +40,8 @@ function fromSetting<T>(key: string, def: T): T {
 }
 export const packages = () => fromSetting('packages', DEFAULT_PACKAGES)
 /** Packages taken off sale that teachers still hold: they keep working until they end. */
-const retired = () => fromSetting<Package[]>('packages_retired', [])
+export const retiredPackages = () => fromSetting<Package[]>('packages_retired', [])
+const retired = retiredPackages
 /** Saves the admin's list; a removed package that teachers still hold is kept as retired, not lost. */
 export function savePackages(list: Package[]) {
   const ids = new Set(list.map((p) => p.id))
@@ -53,7 +54,9 @@ export function savePackages(list: Package[]) {
 export const creditPacks = () => fromSetting('credit_packs', DEFAULT_PACKS)
 
 const int = (v: unknown, max: number) => Math.min(max, Math.max(0, Math.floor(Number(v)) || 0))
-const price = (v: unknown) => String(v ?? '').replace(/[^\d]/g, '').slice(0, 7)
+/** Bangla digits typed on a Bangla keyboard count the same as 0-9. */
+export const asciiDigits = (v: unknown) => String(v ?? '').replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
+const price = (v: unknown) => asciiDigits(v).replace(/[^0-9]/g, '').slice(0, 7)
 const slug = (v: unknown, i: number, p: string) => String(v ?? '').replace(/[^a-z0-9_-]/gi, '').slice(0, 20) || `${p}${i + 1}`
 /** The admin's package list, checked: at most 6, names required, ids unique. */
 export function cleanPackages(v: unknown): Package[] {
@@ -93,8 +96,10 @@ export function limitsFor(userId: number) {
   return pk ? { aiPerDay: Math.max(own.aiPerDay, pk.ai), imagesPerDay: Math.max(own.imagesPerDay, pk.images), papers: Math.max(own.papers, pk.papers) } : own
 }
 
-const startOfDay = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime() }
-const bn = (n: number) => String(n).replace(/[0-9]/g, (x) => '০১২৩৪৫৬৭৮৯'[Number(x)])
+/** Bangladesh time is UTC+6 all year (no daylight saving): the day starts at Dhaka midnight, wherever the server runs. */
+const BD = 6 * 3600_000
+export const startOfDay = (now = Date.now()) => { const d = now + BD; return d - (d % 86400_000) - BD }
+export const bn = (n: number) => String(n).replace(/[0-9]/g, (x) => '০১২৩৪৫৬৭৮৯'[Number(x)])
 
 /** AI jobs and pages used today. A job is one teacher action, even when it takes several AI calls. */
 export function usedToday(userId: number) {
@@ -104,20 +109,26 @@ export function usedToday(userId: number) {
   return { ai: row.jobs, images: row.images }
 }
 
-/** A job id is usable for 20 minutes and 15 calls, so one id cannot stand for a whole day of work. */
-function jobOpen(userId: number, job: string): boolean {
-  const r = db.prepare('SELECT MIN(created_at) first, COUNT(*) n FROM ai_usage WHERE user_id = ? AND job = ? AND ok IN (1, 2)').get(userId, job) as { first: number | null; n: number }
-  return r.first !== null && Date.now() - r.first < 20 * 60_000 && r.n < 15
+/** The most questions one teacher action may ask for, across all its calls (a full board paper is 80). */
+export const JOB_QUESTIONS = 80
+/**
+ * A job id is usable for 20 minutes and 15 calls, for question-making tasks only, and its calls together may ask
+ * for at most JOB_QUESTIONS questions: one id cannot stand for a whole day of work.
+ */
+function jobOpen(userId: number, job: string, task = 'generate', questions = 0): boolean {
+  if (task !== 'generate' && task !== 'analyze') return false
+  const r = db.prepare('SELECT MIN(created_at) first, COUNT(*) n, COALESCE(SUM(questions), 0) q FROM ai_usage WHERE user_id = ? AND job = ? AND ok IN (1, 2)').get(userId, job) as { first: number | null; n: number; q: number }
+  return r.first !== null && Date.now() - r.first < 20 * 60_000 && r.n < 15 && r.q + questions <= JOB_QUESTIONS
 }
 
 /** Throws when this AI call is over the teacher's limits. `pages` = pictures or pages sent. */
-export function checkAiLimits(user: User, job: string, pages: number, jobPages = 0) {
+export function checkAiLimits(user: User, job: string, pages: number, jobPages = 0, task = 'generate', questions = 0) {
   // the admin's own per-teacher daily limit applies to every plan
   const personal = user.dailyAiLimit ?? Number(getSetting('default_ai_limit') ?? 0)
   const used = usedToday(user.id)
-  const continuing = !!job && jobOpen(user.id, job)
+  const continuing = !!job && jobOpen(user.id, job, task, questions)
   if (personal && !continuing && used.ai >= personal)
-    throw new AiError('limit', `আজকের AI ব্যবহারের সীমা (${bn(personal)} বার) শেষ — কাল আবার চেষ্টা করুন`)
+    throw new AiError('limit', `আজকের AI ব্যবহারের সীমা (${bn(personal)} বার) শেষ। কাল আবার চেষ্টা করুন।`)
   if (user.plan !== 'free') return
   const lim = limitsFor(user.id)
   const where = activePackage(user.id) ? 'আপনার প্যাকেজে' : 'ফ্রি প্ল্যানে'
@@ -130,8 +141,8 @@ export function checkAiLimits(user: User, job: string, pages: number, jobPages =
   if (aiCost + imgCost <= credits) return
   const more = credits ? ` আপনার ${bn(credits)} ক্রেডিট আছে, এই কাজে দরকার ${bn(aiCost + imgCost)}।` : ''
   if (aiCost)
-    throw new AiError('plan_limit', `${where} দিনে ${bn(lim.aiPerDay)} বার AI ব্যবহার করা যায় — আজকের সীমা শেষ।${more} আরো ব্যবহারের জন্য সাবস্ক্রিপশন পাতা থেকে প্যাকেজ বা ক্রেডিট নিন।`)
-  throw new AiError('plan_limit', `${where} দিনে ${bn(lim.imagesPerDay)}টি ছবি/পাতা দেওয়া যায় — আজ আর ${bn(Math.max(0, lim.imagesPerDay - used.images))}টি বাকি।${more} আরো ব্যবহারের জন্য সাবস্ক্রিপশন পাতা থেকে প্যাকেজ বা ক্রেডিট নিন।`)
+    throw new AiError('plan_limit', `${where} দিনে ${bn(lim.aiPerDay)} বার AI ব্যবহার করা যায়। আজকের সীমা শেষ।${more} আরো ব্যবহারের জন্য সাবস্ক্রিপশন পাতা থেকে প্যাকেজ বা ক্রেডিট নিন।`)
+  throw new AiError('plan_limit', `${where} দিনে ${bn(lim.imagesPerDay)}টি ছবি/পাতা দেওয়া যায়। আজ আর ${bn(Math.max(0, lim.imagesPerDay - used.images))}টি বাকি।${more} আরো ব্যবহারের জন্য সাবস্ক্রিপশন পাতা থেকে প্যাকেজ বা ক্রেডিট নিন।`)
 }
 
 /**
@@ -139,17 +150,17 @@ export function checkAiLimits(user: User, job: string, pages: number, jobPages =
  * the same moment cannot all pass the limit: the use is counted and credits are taken now.
  * release() gives the booking back when the call fails.
  */
-export function reserveAi(user: User, task: string, job: string, pages: number) {
+export function reserveAi(user: User, task: string, job: string, pages: number, questions = 0) {
   let cost = 0
   if (user.plan === 'free') {
     const lim = limitsFor(user.id), used = usedToday(user.id)
-    const isNew = !job || !jobOpen(user.id, job)
+    const isNew = !job || !jobOpen(user.id, job, task, questions)
     cost = (isNew && used.ai >= lim.aiPerDay ? 1 : 0) + Math.max(0, Math.min(pages, used.images + pages - lim.imagesPerDay))
     if (cost && db.prepare('UPDATE users SET credits = credits - ? WHERE id = ? AND credits >= ?').run(cost, user.id, cost).changes !== 1)
-      throw new AiError('plan_limit', 'ক্রেডিট যথেষ্ট নেই — সাবস্ক্রিপশন পাতা থেকে ক্রেডিট নিন।')
+      throw new AiError('plan_limit', 'ক্রেডিট যথেষ্ট নেই। সাবস্ক্রিপশন পাতা থেকে ক্রেডিট নিন।')
   }
-  const id = Number(db.prepare('INSERT INTO ai_usage(user_id, provider_id, task, ok, created_at, job, images) VALUES(?, NULL, ?, 2, ?, ?, ?)')
-    .run(user.id, task, Date.now(), job || null, pages).lastInsertRowid)
+  const id = Number(db.prepare('INSERT INTO ai_usage(user_id, provider_id, task, ok, created_at, job, images, questions) VALUES(?, NULL, ?, 2, ?, ?, ?, ?)')
+    .run(user.id, task, Date.now(), job || null, pages, questions).lastInsertRowid)
   return {
     id, cost,
     release() {
@@ -181,13 +192,20 @@ export function paymentInfo() {
   return { bkash: getSetting('pay_bkash') ?? '', nagad: getSetting('pay_nagad') ?? '', note: getSetting('pay_note') ?? '' }
 }
 
+/** Adds months without running past the end of a short month (31 Jan + 1 month = 28/29 Feb, not 3 Mar). */
+export function addMonths(from: number, months: number) {
+  const d = new Date(from), day = d.getDate()
+  d.setDate(1); d.setMonth(d.getMonth() + months)
+  d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()))
+  return d.getTime()
+}
+
 /** Approving a package adds its months (from today, or from the current end of the same package). */
 export function extendPackage(userId: number, pkgId: string, months: number) {
   const u = db.prepare('SELECT package_id, package_until FROM users WHERE id = ?').get(userId) as { package_id: string | null; package_until: number | null } | undefined
   if (!u) return
   const from = Math.max(Date.now(), u.package_id === pkgId ? u.package_until ?? 0 : 0)
-  const d = new Date(from); d.setMonth(d.getMonth() + months)
-  db.prepare('UPDATE users SET package_id = ?, package_until = ? WHERE id = ?').run(pkgId, d.getTime(), userId)
+  db.prepare('UPDATE users SET package_id = ?, package_until = ? WHERE id = ?').run(pkgId, addMonths(from, months), userId)
 }
 export const addCredits = (userId: number, n: number) => db.prepare('UPDATE users SET credits = credits + ? WHERE id = ?').run(n, userId)
 
@@ -196,6 +214,5 @@ export function extendPlan(userId: number, months: number) {
   const u = db.prepare('SELECT plan_kind, plan_until FROM users WHERE id = ?').get(userId) as { plan_kind: string; plan_until: number | null } | undefined
   if (!u || u.plan_kind === 'unlimited') return
   const from = Math.max(Date.now(), u.plan_kind === 'paid' ? u.plan_until ?? 0 : 0)
-  const d = new Date(from); d.setMonth(d.getMonth() + months)
-  db.prepare("UPDATE users SET plan_kind = 'paid', plan_until = ? WHERE id = ?").run(d.getTime(), userId)
+  db.prepare("UPDATE users SET plan_kind = 'paid', plan_until = ? WHERE id = ?").run(addMonths(from, months), userId)
 }

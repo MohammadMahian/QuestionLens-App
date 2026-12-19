@@ -5,7 +5,7 @@ import { requireUser, requireAdmin, hashPassword, encrypt, decrypt } from '../au
 import { callAi, listModels, AiError } from '../ai/providers.ts'
 import type { ProviderInfo, MemoryRule, MemoryExample, MemoryCorrection, Question } from '../../shared/types.ts'
 import { modelReport } from '../ai/health.ts'
-import { extendPlan, extendPackage, addCredits, packages, creditPacks, cleanPackages, cleanPacks, savePackages, PLAN_MONTHS } from '../plan.ts'
+import { extendPlan, extendPackage, addCredits, packages, retiredPackages, creditPacks, cleanPackages, cleanPacks, savePackages, startOfDay, asciiDigits, PLAN_MONTHS } from '../plan.ts'
 import { mailReady, sendMail, testMail } from '../mail.ts'
 
 export const admin = Router()
@@ -16,13 +16,14 @@ const fail = (res: import('express').Response, code: string, status = 400) => vo
 
 // ---------- users ----------
 admin.get('/users', (_req, res) => {
-  const start = new Date(); start.setHours(0, 0, 0, 0)
-  const rows = db.prepare(`SELECT u.id, u.username, u.name, u.role, u.active, u.daily_ai_limit, u.created_at, u.phone, u.email, u.plan_kind, u.plan_until, u.free_ai, u.free_images, u.free_papers, u.limit_request, u.limit_request_at,
+  const rows = db.prepare(`SELECT u.id, u.username, u.name, u.role, u.active, u.daily_ai_limit, u.created_at, u.phone, u.email, u.plan_kind, u.plan_until, u.free_ai, u.free_images, u.free_papers, u.limit_request, u.limit_request_at, u.package_id, u.package_until, u.credits,
       (SELECT COUNT(*) FROM questions q WHERE q.owner_id = u.id) questions,
-      (SELECT COUNT(*) FROM ai_usage a WHERE a.user_id = u.id AND a.ok = 1 AND a.created_at >= ?) ai_today,
+      (SELECT COUNT(DISTINCT COALESCE(a.job, 'r' || a.id)) FROM ai_usage a WHERE a.user_id = u.id AND a.ok = 1 AND a.created_at >= ?) ai_today,
       (SELECT COUNT(*) FROM ai_usage a WHERE a.user_id = u.id AND a.ok = 1) ai_total
-    FROM users u ORDER BY u.id`).all(start.getTime()) as Record<string, number | string>[]
-  res.json(rows.map((r) => ({ id: r.id, username: r.username, name: r.name, role: r.role, active: !!r.active, dailyAiLimit: r.daily_ai_limit, createdAt: r.created_at, questions: r.questions, aiToday: r.ai_today, aiTotal: r.ai_total, phone: r.phone, email: r.email, planKind: r.plan_kind, planUntil: r.plan_until, freeAi: r.free_ai, freeImages: r.free_images, freePapers: r.free_papers, limitRequest: r.limit_request_at ? { note: r.limit_request, at: r.limit_request_at } : null })))
+    FROM users u ORDER BY u.id`).all(startOfDay()) as Record<string, number | string>[]
+  const names = new Map([...packages(), ...retiredPackages()].map((p) => [p.id, p.name]))
+  res.json(rows.map((r) => ({ id: r.id, username: r.username, name: r.name, role: r.role, active: !!r.active, dailyAiLimit: r.daily_ai_limit, createdAt: r.created_at, questions: r.questions, aiToday: r.ai_today, aiTotal: r.ai_total, phone: r.phone, email: r.email, planKind: r.plan_kind, planUntil: r.plan_until, freeAi: r.free_ai, freeImages: r.free_images, freePapers: r.free_papers, limitRequest: r.limit_request_at ? { note: r.limit_request, at: r.limit_request_at } : null,
+    packageId: r.package_id ?? null, packageName: r.package_id ? names.get(String(r.package_id)) ?? String(r.package_id) : null, packageUntil: r.package_until ?? null, credits: r.credits ?? 0 })))
 })
 
 /** A teacher's daily AI limit: empty means the site default, 0 means no limit, never negative. */
@@ -57,6 +58,10 @@ admin.put('/users/:id', (req, res) => {
   if (password && String(password).length < 6) return fail(res, 'short')
   if (name !== undefined && !String(name).trim()) return fail(res, 'name_required')
   if (role !== undefined && role !== 'admin' && role !== 'teacher') return fail(res, 'invalid')
+  if (!db.prepare('SELECT 1 FROM users WHERE id = ?').get(id)) return fail(res, 'not_found', 404)
+  // package and credits: the admin can correct a wrong approval or give some back
+  const pkg = req.body?.packageId
+  if (pkg !== undefined && pkg !== null && pkg !== '' && ![...packages(), ...retiredPackages()].some((p) => p.id === pkg)) return fail(res, 'invalid')
   db.prepare('UPDATE users SET name = COALESCE(?, name), role = COALESCE(?, role), active = COALESCE(?, active) WHERE id = ?')
     .run(name === undefined ? null : String(name).trim(), role ?? null, active === undefined ? null : active ? 1 : 0, id)
   // the teacher's own AI limit changes only when the admin sends it
@@ -71,6 +76,11 @@ admin.put('/users/:id', (req, res) => {
     db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(password)), id)
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id)
   }
+  if (pkg !== undefined) {
+    const until = pkg ? Number(req.body?.packageUntil) || null : null
+    db.prepare('UPDATE users SET package_id = ?, package_until = ? WHERE id = ?').run(pkg || null, pkg ? until : null, id)
+  }
+  if (req.body?.credits !== undefined) db.prepare('UPDATE users SET credits = ? WHERE id = ?').run(Math.min(1_000_000, Math.max(0, Math.floor(Number(req.body.credits)) || 0)), id)
   if (active === false) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id)
   res.json({ ok: true })
 })
@@ -78,9 +88,15 @@ admin.put('/users/:id', (req, res) => {
 admin.delete('/users/:id', (req, res) => {
   const id = Number(req.params.id)
   if (id === req.user!.id) return fail(res, 'self')
-  // the teacher's questions stay in the bank, with the admin, shared
-  db.prepare('UPDATE questions SET owner_id = ? WHERE owner_id = ?').run(req.user!.id, id)
-  db.prepare('DELETE FROM users WHERE id = ?').run(id)
+  // the teacher's questions stay in the bank, with the admin, shared or private as they were;
+  // their payment history stays too (it keeps the username). All or nothing.
+  db.exec('BEGIN')
+  try {
+    db.prepare('UPDATE questions SET owner_id = ? WHERE owner_id = ?').run(req.user!.id, id)
+    db.prepare("UPDATE subscriptions SET username = (SELECT username FROM users WHERE id = ?) WHERE user_id = ? AND username = ''").run(id, id)
+    db.prepare('DELETE FROM users WHERE id = ?').run(id)
+    db.exec('COMMIT')
+  } catch (e) { db.exec('ROLLBACK'); throw e }
   res.json({ ok: true })
 })
 
@@ -270,8 +286,8 @@ function last14Days(rows: { day: string; ok: number; failed: number }[]) {
   const by = new Map(rows.map((r) => [r.day, r]))
   const out: { day: string; ok: number; failed: number }[] = []
   for (let i = 13; i >= 0; i--) {
-    const d = new Date(Date.now() - i * 86400000)
-    const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    // days are Bangladesh days (UTC+6), the same as the daily limits
+    const day = new Date(Date.now() - i * 86400000 + 21600_000).toISOString().slice(0, 10)
     out.push(by.get(day) ?? { day, ok: 0, failed: 0 })
   }
   return out
@@ -279,19 +295,18 @@ function last14Days(rows: { day: string; ok: number; failed: number }[]) {
 
 admin.get('/stats', (_req, res) => {
   const n = (sql: string, ...a: (string | number)[]) => (db.prepare(sql).get(...a) as { n: number }).n
-  const start = new Date(); start.setHours(0, 0, 0, 0)
   res.json({
     users: n('SELECT COUNT(*) n FROM users'),
     activeUsers: n('SELECT COUNT(*) n FROM users WHERE active = 1'),
     questions: n('SELECT COUNT(*) n FROM questions'),
     sharedQuestions: n('SELECT COUNT(*) n FROM questions WHERE shared = 1'),
     papers: n('SELECT COUNT(*) n FROM papers'),
-    aiToday: n('SELECT COUNT(*) n FROM ai_usage WHERE ok = 1 AND created_at >= ?', start.getTime()),
-    aiFailedToday: n('SELECT COUNT(*) n FROM ai_usage WHERE ok = 0 AND created_at >= ?', start.getTime()),
+    aiToday: n('SELECT COUNT(*) n FROM ai_usage WHERE ok = 1 AND created_at >= ?', startOfDay()),
+    aiFailedToday: n('SELECT COUNT(*) n FROM ai_usage WHERE ok = 0 AND created_at >= ?', startOfDay()),
     bySubject: db.prepare("SELECT subject, COUNT(*) n FROM questions GROUP BY subject ORDER BY n DESC LIMIT 12").all(),
     byType: db.prepare('SELECT type, COUNT(*) n FROM questions GROUP BY type ORDER BY n DESC').all(),
-    aiByDay: last14Days(db.prepare(`SELECT date(created_at / 1000, 'unixepoch', 'localtime') day, SUM(ok) ok, SUM(1 - ok) failed
-      FROM ai_usage WHERE created_at >= ? GROUP BY day ORDER BY day`).all(now() - 14 * 86400000) as { day: string; ok: number; failed: number }[]),
+    aiByDay: last14Days(db.prepare(`SELECT date(created_at / 1000 + 21600, 'unixepoch') day, SUM(ok) ok, SUM(1 - ok) failed
+      FROM ai_usage WHERE ok IN (0, 1) AND created_at >= ? GROUP BY day ORDER BY day`).all(now() - 14 * 86400000) as { day: string; ok: number; failed: number }[]),
     defaultAiLimit: Number(getSetting('default_ai_limit') ?? 0),
     // what needs the admin's eye: unread feedback, models the system switched off, users with no AI model
     newFeedback: n("SELECT COUNT(*) n FROM feedback WHERE status = 'new'"),
@@ -321,12 +336,18 @@ admin.put('/settings', (req, res) => {
     if (b[k] !== undefined) setSetting(k, String(Math.max(0, Math.floor(Number(b[k])) || 0)))
   if (b.packages !== undefined) savePackages(cleanPackages(b.packages))
   if (b.credit_packs !== undefined) setSetting('credit_packs', JSON.stringify(cleanPacks(b.credit_packs)))
-  for (const m of PLAN_MONTHS) if (b[`price_${m}`] !== undefined) setSetting(`price_${m}`, String(b[`price_${m}`]).trim().slice(0, 20))
+  for (const m of PLAN_MONTHS) if (b[`price_${m}`] !== undefined) setSetting(`price_${m}`, asciiDigits(b[`price_${m}`]).replace(/[^0-9]/g, '').slice(0, 7))
   for (const k of ['pay_bkash', 'pay_nagad', 'pay_note', 'site_url', 'mail_from'] as const)
     if (b[k] !== undefined) setSetting(k, String(b[k]).trim().slice(0, k === 'pay_note' ? 500 : 120))
   if (b.mail_user !== undefined) setSetting('mail_user', String(b.mail_user).trim().slice(0, 120))
   // the app password is stored encrypted and never sent back; '' leaves it as it is
   if (b.mail_pass) setSetting('mail_pass', encrypt(String(b.mail_pass).replace(/\s+/g, '')))
+  // the first time mail works, teachers who signed up before could not have checked their email:
+  // count their addresses as checked, so AI does not stop for all of them at once
+  if (mailReady() && !getSetting('mail_since')) {
+    setSetting('mail_since', String(Date.now()))
+    db.prepare("UPDATE users SET email_verified = 1 WHERE email != ''").run()
+  }
   res.json({ ok: true })
 })
 
@@ -356,22 +377,25 @@ admin.post('/mail-test', async (req, res) => {
 
 // ---------- subscription requests ----------
 admin.get('/subscriptions', (_req, res) => {
-  res.json(db.prepare(`SELECT s.*, u.name user_name, u.username, u.phone user_phone, u.plan_kind, u.plan_until FROM subscriptions s JOIN users u ON u.id = s.user_id
+  res.json(db.prepare(`SELECT s.*, COALESCE(u.name, '') user_name, COALESCE(u.username, s.username) username, COALESCE(u.phone, '') user_phone, u.plan_kind, u.plan_until FROM subscriptions s LEFT JOIN users u ON u.id = s.user_id
     ORDER BY (s.status = 'pending') DESC, s.id DESC LIMIT 300`).all())
 })
 admin.post('/subscriptions/:id', (req, res) => {
   const id = Number(req.params.id), action = String(req.body?.action ?? '')
-  const row = db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(id) as { user_id: number; kind: string; item: string; credits: number; months: number; status: string } | undefined
+  const row = db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(id) as { user_id: number | null; kind: string; item: string; credits: number; months: number; status: string } | undefined
   if (!row) return fail(res, 'not_found', 404)
   if (row.status !== 'pending') return fail(res, 'done', 409)
   if (!['approve', 'reject'].includes(action)) return fail(res, 'invalid')
+  if (action === 'approve' && row.user_id === null) return fail(res, 'user_gone', 409)
+  // a package the admin has since removed for good cannot be given
+  if (action === 'approve' && row.kind === 'package' && ![...packages(), ...retiredPackages()].some((p) => p.id === row.item)) return fail(res, 'package_gone', 409)
   db.exec('BEGIN')
   try {
     db.prepare('UPDATE subscriptions SET status = ?, note = ?, decided_at = ? WHERE id = ?').run(action === 'approve' ? 'approved' : 'rejected', String(req.body?.note ?? '').slice(0, 300), now(), id)
     if (action === 'approve') {
-      if (row.kind === 'package') extendPackage(row.user_id, row.item, row.months)
-      else if (row.kind === 'credits') addCredits(row.user_id, row.credits)
-      else extendPlan(row.user_id, row.months)
+      if (row.kind === 'package') extendPackage(row.user_id!, row.item, row.months)
+      else if (row.kind === 'credits') addCredits(row.user_id!, row.credits)
+      else extendPlan(row.user_id!, row.months)
     }
     db.exec('COMMIT')
   } catch (e) { db.exec('ROLLBACK'); throw e }

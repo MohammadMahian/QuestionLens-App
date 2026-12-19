@@ -25,12 +25,15 @@ const clean = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max)
 
 // small in-memory throttle: `n` tries per key per window
 const hits = new Map<string, number[]>()
-function tooMany(key: string, n: number, windowMs: number): boolean {
+function tooMany(key: string, n: number, windowMs: number, count = true): boolean {
   const now = Date.now()
   const list = (hits.get(key) ?? []).filter((t) => now - t < windowMs)
-  list.push(now); hits.set(key, list)
-  return list.length > n
+  if (count) list.push(now)
+  hits.set(key, list)
+  return list.length > (count ? n : n - 1)
 }
+/** Old throttle entries are dropped now and then, so the map does not grow for ever. */
+setInterval(() => { const now = Date.now(); for (const [k, v] of hits) if (!v.some((t) => now - t < 3600_000)) hits.delete(k) }, 10 * 60_000).unref()
 
 const signupOpen = () => getSetting('signup_open') !== '0'
 account.get('/signup', (_req, res) => { res.json({ open: signupOpen(), mail: mailReady(), free: freeLimits() }) })
@@ -38,7 +41,9 @@ account.get('/signup', (_req, res) => { res.json({ open: signupOpen(), mail: mai
 // ---------- sign up ----------
 account.post('/signup', (req, res) => {
   if (!signupOpen()) return void res.status(403).json(bad('নতুন অ্যাকাউন্ট খোলা এখন বন্ধ আছে — অ্যাডমিনের সাথে যোগাযোগ করুন', 'signup_closed'))
-  if (tooMany(`signup|${req.ip}`, 5, 3600_000)) return void res.status(429).json({ error: 'too_many' })
+  // typing mistakes do not count: only accounts really made (5 an hour from one address), plus a wide cap on tries
+  const many = { error: 'too_many', message: 'এই ঠিকানা থেকে এক ঘণ্টায় অনেকবার চেষ্টা হয়েছে। কিছুক্ষণ পরে আবার চেষ্টা করুন।' }
+  if (tooMany(`signup|${req.ip}`, 5, 3600_000, false) || tooMany(`signupTry|${req.ip}`, 40, 3600_000)) return void res.status(429).json(many)
   const b = req.body ?? {}
   const name = clean(b.name, 60), username = clean(b.username, 30), email = clean(b.email, 120).toLowerCase()
   const institution = clean(b.institution, 120), password = String(b.password ?? ''), phone = normPhone(b.phone)
@@ -53,6 +58,7 @@ account.post('/signup', (req, res) => {
   const r = db.prepare(`INSERT INTO users(username, name, password_hash, role, created_at, phone, email, plan_kind, auto_share)
     VALUES(?, ?, ?, 'teacher', ?, ?, ?, 'free', 1)`).run(username, name, hashPassword(password), Date.now(), phone, email)
   const id = Number(r.lastInsertRowid)
+  tooMany(`signup|${req.ip}`, 5, 3600_000)
   db.prepare('INSERT INTO profiles(user_id, data) VALUES(?, ?)').run(id, JSON.stringify({ institution }))
   createSession(res, id, isSecure(req))
   if (mailReady()) void sendCode(id).catch((e) => console.error('code mail failed:', (e as Error).message))
@@ -91,7 +97,7 @@ account.post('/password/forgot', async (req, res) => {
 
 account.post('/password/reset', (req, res) => {
   const token = String(req.body?.token ?? ''), password = String(req.body?.password ?? '')
-  if (tooMany(`reset|${req.ip}`, 10, 3600_000)) return void res.status(429).json({ error: 'too_many' })
+  if (tooMany(`reset|${req.ip}`, 10, 3600_000)) return void res.status(429).json({ error: 'too_many', message: 'অনেকবার চেষ্টা হয়েছে। এক ঘণ্টা পরে আবার চেষ্টা করুন।' })
   const row = db.prepare('SELECT * FROM password_resets WHERE token_hash = ?').get(sha(token)) as { user_id: number; expires_at: number; used: number } | undefined
   if (!row || row.used || row.expires_at < Date.now()) return void res.status(400).json(bad('লিংকটি আর কাজ করছে না — আবার "পাসওয়ার্ড ভুলে গেছি" থেকে নতুন লিংক নিন', 'reset_expired'))
   if (password.length < 6) return void res.status(400).json(bad('পাসওয়ার্ড অন্তত ৬ অক্ষরের হতে হবে'))
@@ -241,9 +247,13 @@ account.post('/me/subscribe', requireUser, (req, res) => {
   if (!sender) return void res.status(400).json(bad('যে নম্বর থেকে টাকা পাঠিয়েছেন সেটি সঠিকভাবে দিন'))
   if (!/^[A-Z0-9]{6,30}$/.test(trx)) return void res.status(400).json(bad('ট্রানজেকশন আইডি (TrxID) সঠিকভাবে দিন'))
   if (db.prepare("SELECT 1 FROM subscriptions WHERE user_id = ? AND status = 'pending'").get(u.id)) return void res.status(409).json(bad('আগের অনুরোধটি এখনো যাচাই হচ্ছে — অনুমোদনের পর নতুন অনুরোধ দিন', 'pending'))
-  if (db.prepare('SELECT 1 FROM trx_used WHERE trx_id = ?').get(trx)) return void res.status(409).json(bad('এই TrxID আগেই জমা দেওয়া হয়েছে', 'duplicate'))
-  db.prepare('INSERT INTO subscriptions(user_id, kind, item, item_name, credits, months, amount, method, sender, trx_id, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(u.id, kind, item, itemName, credits, months, amount, method, sender, trx, Date.now())
+  // a TrxID is used once, for ever. The one exception: the same teacher sends it again after the admin rejected it
+  // (rejected by mistake, or not found yet), as long as it was never approved and is not waiting.
+  const used = db.prepare('SELECT user_id FROM trx_used WHERE trx_id = ?').get(trx) as { user_id: number | null } | undefined
+  const again = used && used.user_id === u.id && !db.prepare("SELECT 1 FROM subscriptions WHERE trx_id = ? AND status != 'rejected'").get(trx)
+  if (used && !again) return void res.status(409).json(bad('এই TrxID আগেই জমা দেওয়া হয়েছে', 'duplicate'))
+  db.prepare('INSERT INTO subscriptions(user_id, username, kind, item, item_name, credits, months, amount, method, sender, trx_id, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(u.id, u.username, kind, item, itemName, credits, months, amount, method, sender, trx, Date.now())
   db.prepare('INSERT OR IGNORE INTO trx_used(trx_id, user_id, username, created_at) VALUES(?, ?, ?, ?)').run(trx, u.id, u.username, Date.now())
   res.json({ ok: true })
 })

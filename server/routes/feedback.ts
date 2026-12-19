@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS feedback (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS feedback_user ON feedback(user_id);
 `)
 
 const MAX_IMAGES = 4
@@ -26,6 +27,8 @@ const IMAGE_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/
 
 interface Row { id: number; user_id: number | null; user_name?: string | null; kind: string; title: string; body: string; images: string; page: string; status: string; reply: string; created_at: number; updated_at: number }
 const out = (r: Row) => ({ id: r.id, userName: r.user_name ?? null, kind: r.kind, title: r.title, body: r.body, images: JSON.parse(r.images) as string[], page: r.page, status: r.status, reply: r.reply, createdAt: r.created_at, updatedAt: r.updated_at })
+/** The admin list carries only how many pictures each report has; they load one report at a time. */
+const outLight = (r: Row & { image_count: number }) => ({ ...out({ ...r, images: '[]' }), imageCount: r.image_count })
 
 export const feedback = Router()
 feedback.use(requireUser)
@@ -51,8 +54,15 @@ feedback.get('/mine', (req, res) => {
 
 // ---------- admin ----------
 feedback.get('/all', requireAdmin, (_req, res) => {
-  const rows = db.prepare('SELECT f.*, u.name AS user_name FROM feedback f LEFT JOIN users u ON u.id = f.user_id ORDER BY (f.status = \'new\') DESC, f.id DESC LIMIT 500').all() as unknown as Row[]
-  res.json(rows.map(out))
+  const rows = db.prepare(`SELECT f.id, f.user_id, f.kind, f.title, f.body, f.page, f.status, f.reply, f.created_at, f.updated_at, json_array_length(f.images) image_count, u.name AS user_name
+    FROM feedback f LEFT JOIN users u ON u.id = f.user_id ORDER BY (f.status = 'new') DESC, f.id DESC LIMIT 500`).all() as unknown as (Row & { image_count: number })[]
+  res.json(rows.map(outLight))
+})
+
+feedback.get('/:id/images', requireAdmin, (req, res) => {
+  const r = db.prepare('SELECT images FROM feedback WHERE id = ?').get(Number(req.params.id)) as { images: string } | undefined
+  if (!r) return void res.status(404).json({ error: 'not_found' })
+  res.json(JSON.parse(r.images))
 })
 
 feedback.put('/:id', requireAdmin, (req, res) => {

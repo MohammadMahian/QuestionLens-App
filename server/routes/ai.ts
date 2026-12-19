@@ -84,6 +84,11 @@ ai.post('/run', requireUser, async (req, res) => {
   }
   try {
     if (!['extract', 'generate', 'analyze', 'improve', 'slides', 'assignment'].includes(task)) throw new AiError('bad_request', 'অজানা কাজ')
+    if (task === 'improve' && !(req.body?.question && typeof req.body.question === 'object')) throw new AiError('bad_request', 'কোন প্রশ্ন ঠিক করতে হবে তা আসেনি')
+    // questions this call asks for: one call at most 40, one job at most JOB_QUESTIONS in all
+    const asked = task === 'generate' || task === 'analyze' ? cleanRequest(req.body?.request as GenerateRequest) : null
+    const questions = asked ? asked.counts.easy + asked.counts.medium + asked.counts.hard : 0
+    if (questions > 40) throw new AiError('bad_request', 'একবারে সর্বোচ্চ ৪০টি প্রশ্ন চাওয়া যায়')
     const isDoc = task === 'slides' || task === 'assignment'
     let images = isDoc ? [] : toImages(req.body?.images)
     // one teacher action may take several calls (a full paper, split pages): they share a job id
@@ -92,15 +97,15 @@ ai.post('/run', requireUser, async (req, res) => {
     const sentText = task === 'analyze' ? String(req.body?.pageText ?? '') : task === 'extract' && !images.length ? String(req.body?.text ?? '') : ''
     const pages = Math.max(images.length, Math.min(50, Number(req.body?.pages) || 0), Math.min(50, Math.ceil(sentText.trim().length / 2500)))
     if (user.role !== 'admin') {
-      if ((runningFor.get(user.id) ?? 0) >= MAX_RUNNING) throw new AiError('limit', 'একসাথে অনেক বেশি AI কাজ চলছে — আগেরগুলো শেষ হতে দিন')
+      if ((runningFor.get(user.id) ?? 0) >= MAX_RUNNING) throw new AiError('limit', 'একসাথে অনেক বেশি AI কাজ চলছে। আগেরগুলো শেষ হতে দিন।')
       const hourCap = user.plan === 'free' ? 60 : 300
-      if (callsLastHour(user.id) >= hourCap) throw new AiError('limit', 'এক ঘণ্টায় অনেক বেশি AI চেষ্টা হয়েছে — কিছুক্ষণ পরে আবার চেষ্টা করুন')
+      if (callsLastHour(user.id) >= hourCap) throw new AiError('limit', 'এক ঘণ্টায় অনেক বেশি AI চেষ্টা হয়েছে। কিছুক্ষণ পরে আবার চেষ্টা করুন।')
     }
     // teachers confirm their email before using AI (only once the site can send email)
     if (user.role !== 'admin' && user.email && !user.emailVerified && mailReady())
-      throw new AiError('email', 'AI ব্যবহারের আগে ইমেইল যাচাই করুন — অ্যাকাউন্ট পাতায় ইমেইলে আসা ৬ সংখ্যার কোড দিন')
-    checkAiLimits(user, job, pages, Math.min(100, Number(req.body?.jobPages) || 0))
-    booking = reserveAi(user, task, job, pages)
+      throw new AiError('email', 'AI ব্যবহারের আগে ইমেইল যাচাই করুন। অ্যাকাউন্ট পাতায় ইমেইলে আসা ৬ সংখ্যার কোড দিন।')
+    checkAiLimits(user, job, pages, Math.min(100, Number(req.body?.jobPages) || 0), task, questions)
+    booking = reserveAi(user, task, job, pages, questions)
     runningFor.set(user.id, (runningFor.get(user.id) ?? 0) + 1); counted = true
     // Guide pages read offline in the browser (OCR). With this text any model can analyze, even one without vision.
     const pageText = task === 'analyze' ? String(req.body?.pageText ?? '').trim().slice(0, 20000) : ''
@@ -123,7 +128,7 @@ ai.post('/run', requireUser, async (req, res) => {
       text = docText({ ...r, kind: task, topic: String(r.topic).slice(0, 300), notes: String(r.notes ?? '').slice(0, 1000), count: Math.min(25, Math.max(1, Number(r.count) || 10)) })
     } else {
       const q = req.body.question as Question
-      ctx = { subject: q.meta.subject, className: q.meta.className, type: q.type }
+      ctx = { subject: q.meta?.subject, className: q.meta?.className, type: q.type }
       text = improveText(q, req.body.action as ImproveAction, cut(req.body?.note, 1000))
     }
 

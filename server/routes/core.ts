@@ -6,7 +6,7 @@ import {
   hashPassword, verifyPassword, createSession, destroySession, requireUser, findUserForLogin, toUser,
   loginBlocked, noteLoginFail, clearLoginFails, endSessions, sessionToken, isSecure, verifyDummy,
 } from '../auth.ts'
-import { canSavePaper } from '../plan.ts'
+import { canSavePaper, activePackage, limitsFor, bn } from '../plan.ts'
 import { noteQuality } from '../ai/health.ts'
 import { stemHash } from './ai.ts'
 import type { Question, TaxonomyItem } from '../../shared/types.ts'
@@ -51,7 +51,11 @@ core.get('/me', (req, res) => { res.json({ user: req.user ?? null }) })
 core.post('/me/password', requireUser, (req, res) => {
   const { current, next } = req.body ?? {}
   const row = findUserForLogin(req.user!.username)!
-  if (!verifyPassword(String(current ?? ''), row.password_hash)) return void res.status(400).json({ error: 'bad_password' })
+  // someone holding a stolen session must not be able to guess the current password
+  const key = `pw|${row.id}`
+  if (loginBlocked(key)) return void res.status(429).json({ error: 'too_many', message: 'অনেকবার ভুল পাসওয়ার্ড হয়েছে। ১৫ মিনিট পরে আবার চেষ্টা করুন।' })
+  if (!verifyPassword(String(current ?? ''), row.password_hash)) { noteLoginFail(key); return void res.status(400).json({ error: 'bad_password' }) }
+  clearLoginFails(key)
   if (String(next ?? '').length < 6) return void res.status(400).json({ error: 'short' })
   db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(next)), row.id)
   endSessions(row.id, sessionToken(req)) // other devices must log in with the new password
@@ -96,8 +100,19 @@ core.get('/questions', requireUser, (req, res) => {
   res.json(rows.map(rowToQ))
 })
 
+const TYPES = new Set(['mcq', 'cq', 'short', 'broad', 'fill', 'tf'])
+/** A question from the browser, made safe to store: a known type, an id, a meta object and lists where lists belong. */
+function cleanQuestion(q: unknown): Question | null {
+  const x = q as Question | null
+  if (!x || typeof x !== 'object' || !x.id || !TYPES.has(String(x.type))) return null
+  const m = (x.meta && typeof x.meta === 'object' ? x.meta : {}) as Partial<Question['meta']>
+  return { ...x, id: String(x.id).slice(0, 80), stem: String(x.stem ?? ''), items: Array.isArray(x.items) ? x.items : [],
+    meta: { ...m, className: String(m.className ?? ''), subject: String(m.subject ?? ''), chapter: String(m.chapter ?? '') } as Question['meta'] }
+}
+
 core.post('/questions', requireUser, (req, res) => {
-  const list = (Array.isArray(req.body?.questions) ? req.body.questions : []) as Question[]
+  // rows that are not questions (a broken import) are skipped, not allowed to fail the whole batch
+  const list = (Array.isArray(req.body?.questions) ? req.body.questions : []).map(cleanQuestion).filter(Boolean) as Question[]
   // new questions are shared by default; the teacher can turn that off in the account page
   const shared = (req.body?.shared ?? req.user!.autoShare) ? 1 : 0
   const ins = db.prepare(`INSERT INTO questions(id, owner_id, shared, data, class_name, subject, type, created_at, updated_at)
@@ -143,7 +158,8 @@ core.post('/questions', requireUser, (req, res) => {
 })
 
 core.put('/questions/:id', requireUser, (req, res) => {
-  const q = req.body as Question & { shared?: boolean }
+  const q = cleanQuestion({ ...req.body, id: req.params.id }) as (Question & { shared?: boolean }) | null
+  if (!q) return void res.status(400).json({ error: 'bad_request', message: 'প্রশ্নটি ঠিকমতো আসেনি' })
   const r = db.prepare(`UPDATE questions SET data = ?, shared = ?, class_name = ?, subject = ?, type = ?, updated_at = ?
     WHERE id = ? AND (owner_id = ? OR ? = 'admin')`)
     .run(JSON.stringify({ ...q, shared: undefined, ownerId: undefined, ownerName: undefined, updatedAt: Date.now() }), q.shared ? 1 : 0, q.meta.className, q.meta.subject, q.type, Date.now(), String(req.params.id), req.user!.id, req.user!.role)
@@ -183,7 +199,7 @@ core.get('/papers/:id', requireUser, (req, res) => {
 })
 core.put('/papers/:id', requireUser, (req, res) => {
   if (!canSavePaper(req.user!, String(req.params.id)))
-    return void res.status(402).json({ error: 'plan_papers', message: 'ফ্রি প্ল্যানে একটির বেশি প্রশ্নপত্র সংরক্ষণ করা যায় না — আগেরটি মুছুন বা সাবস্ক্রিপশন নিন' })
+    return void res.status(402).json({ error: 'plan_papers', message: `${activePackage(req.user!.id) ? 'আপনার প্যাকেজে' : 'ফ্রি প্ল্যানে'} সর্বোচ্চ ${bn(limitsFor(req.user!.id).papers)}টি প্রশ্নপত্র সংরক্ষণ করা যায়। আগের একটি মুছুন, অথবা সাবস্ক্রিপশন পাতা থেকে প্যাকেজ নিন।` })
   const title = String(req.body?.title ?? 'প্রশ্নপত্র')
   db.prepare(`INSERT INTO papers(id, owner_id, title, data, updated_at) VALUES(?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET title = excluded.title, data = excluded.data, updated_at = excluded.updated_at WHERE papers.owner_id = excluded.owner_id`)
