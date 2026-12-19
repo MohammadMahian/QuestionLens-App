@@ -1,6 +1,7 @@
 // AI endpoints for teachers. Keys never leave the server.
 import { Router } from 'express'
 import { db } from '../db.ts'
+import { createHash } from 'node:crypto'
 import { checkAiLimits, reserveAi, callsLastHour } from '../plan.ts'
 import { mailReady } from '../mail.ts'
 import { decrypt, requireUser } from '../auth.ts'
@@ -53,6 +54,8 @@ ai.get('/providers', requireUser, (_req, res) => {
 const runningFor = new Map<number, number>()
 const MAX_RUNNING = 10
 const cut = (v: unknown, max: number) => String(v ?? '').slice(0, max)
+/** The same stem gives the same hash however its spaces were written. */
+export const stemHash = (stem: string) => createHash('sha256').update(stem.replace(/\s+/g, ' ').trim()).digest('hex')
 /** The generate/analyze request with every field limited, so no request can ask for a huge answer. */
 function cleanRequest(r: GenerateRequest): GenerateRequest {
   const n = (v: unknown) => Math.min(40, Math.max(0, Math.floor(Number(v)) || 0))
@@ -143,6 +146,11 @@ ai.post('/run', requireUser, async (req, res) => {
         const shape = out.json as { questions?: unknown; sections?: unknown }
         if (!Array.isArray(isDoc ? shape?.sections : shape?.questions)) throw new AiError('bad_output', 'AI থেকে সঠিক উত্তর আসেনি')
         resting.delete(p.id)
+        // remember what the AI wrote, so a teacher's "AI original" can be checked before anything is learned from it
+        if (!isDoc) {
+          const keep = db.prepare('INSERT OR IGNORE INTO ai_outputs(hash, created_at) VALUES(?, ?)')
+          for (const q of (shape.questions as { stem?: unknown }[]).slice(0, 200)) if (q?.stem) keep.run(stemHash(String(q.stem)), Date.now())
+        }
         db.prepare('UPDATE ai_usage SET ok = 1, provider_id = ?, tokens_in = ?, tokens_out = ?, ms = ? WHERE id = ?')
           .run(p.id, out.tokensIn, out.tokensOut, Date.now() - t0, booking!.id)
         booking = undefined

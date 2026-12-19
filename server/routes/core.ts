@@ -8,6 +8,7 @@ import {
 } from '../auth.ts'
 import { canSavePaper } from '../plan.ts'
 import { noteQuality } from '../ai/health.ts'
+import { stemHash } from './ai.ts'
 import type { Question, TaxonomyItem } from '../../shared/types.ts'
 
 export const core = Router()
@@ -103,8 +104,9 @@ core.post('/questions', requireUser, (req, res) => {
     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET data = excluded.data, shared = MAX(questions.shared, excluded.shared), class_name = excluded.class_name, subject = excluded.subject, type = excluded.type, updated_at = excluded.updated_at
     WHERE questions.owner_id = excluded.owner_id`)
-  // Self-learning (admin can switch it off): a teacher's fix to an AI question is kept at once,
-  // and an AI question saved without any change becomes a sample of good work.
+  // Self-learning (admin can switch it off): an AI question saved without any change becomes a sample of
+  // good work. A teacher's fix waits for the admin (it goes into every teacher's prompts), unless the admin made it.
+  // Only questions the AI really wrote here count: the "AI original" the browser sends must match one.
   const autoLearn = getSetting('auto_learn') !== '0'
   const corr = db.prepare('INSERT INTO memory_corrections(user_id, before, after, subject, type, status, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)')
   const sample = db.prepare("INSERT OR IGNORE INTO memory_examples(question, subject, type, note, created_at, qkey) VALUES(?, ?, ?, 'নিজে শেখা: শিক্ষক অপরিবর্তিত রেখে সংরক্ষণ করেছেন', ?, ?)")
@@ -121,11 +123,13 @@ core.post('/questions', requireUser, (req, res) => {
       // only the first save of an AI question counts: saving it again must not score or learn twice
       const row = known.get(q.id) as { data: string } | undefined
       const firstLook = !row || (JSON.parse(row.data) as { aiPending?: boolean }).aiPending
-      if (q.aiOriginal && firstLook && !auto) {
-        const before = JSON.parse(q.aiOriginal) as Question
-        const changed = before.stem !== q.stem || JSON.stringify(before.items.map((i) => i.text)) !== JSON.stringify(q.items.map((i) => i.text))
+      let before: Question | null = null
+      try { before = q.aiOriginal ? JSON.parse(q.aiOriginal) as Question : null } catch { before = null }
+      const real = !!before?.stem && !!db.prepare('SELECT 1 FROM ai_outputs WHERE hash = ?').get(stemHash(String(before.stem)))
+      if (before && real && firstLook && !auto) {
+        const changed = before.stem !== q.stem || JSON.stringify((before.items ?? []).map((i) => i.text)) !== JSON.stringify((q.items ?? []).map((i) => i.text))
         noteQuality(q.source, changed ? 'edited' : 'kept')
-        if (changed) corr.run(req.user!.id, q.aiOriginal, JSON.stringify({ ...q, aiOriginal: undefined }), q.meta.subject, q.type, autoLearn ? 'kept' : 'pending', now)
+        if (changed) corr.run(req.user!.id, String(q.aiOriginal), JSON.stringify({ ...q, aiOriginal: undefined }), q.meta.subject, q.type, autoLearn && req.user!.role === 'admin' ? 'kept' : 'pending', now)
         else if (autoLearn) sample.run(JSON.stringify({ ...q, aiOriginal: undefined }), q.meta.subject, q.type, now, sampleKey(q))
       }
       const clean = { ...q, aiOriginal: undefined, aiPending: auto && q.aiOriginal ? true : undefined, updatedAt: now }
@@ -183,7 +187,9 @@ core.put('/papers/:id', requireUser, (req, res) => {
   const title = String(req.body?.title ?? 'প্রশ্নপত্র')
   db.prepare(`INSERT INTO papers(id, owner_id, title, data, updated_at) VALUES(?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET title = excluded.title, data = excluded.data, updated_at = excluded.updated_at WHERE papers.owner_id = excluded.owner_id`)
-    .run(String(req.params.id), req.user!.id, title, JSON.stringify(req.body ?? {}), Date.now())
+    .run(String(req.params.id), req.user!.id, title.slice(0, 200), JSON.stringify(req.body ?? {}), Date.now())
+  // an id that belongs to another teacher is not overwritten: say so instead of pretending it was saved
+  if (!db.prepare('SELECT 1 FROM papers WHERE id = ? AND owner_id = ?').get(String(req.params.id), req.user!.id)) return void res.status(409).json({ error: 'conflict' })
   res.json({ ok: true })
 })
 core.delete('/papers/:id', requireUser, (req, res) => {

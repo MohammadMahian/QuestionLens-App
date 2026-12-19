@@ -1,5 +1,6 @@
+import { randomBytes } from 'node:crypto'
 // Free and paid plans: what a free account may do each day, and checks used by the routes.
-import { db, getSetting } from './db.ts'
+import { db, getSetting, setSetting } from './db.ts'
 import { AiError } from './ai/providers.ts'
 import type { PlanKind, User } from '../shared/types.ts'
 
@@ -24,7 +25,7 @@ export const freeLimits = () => ({
 })
 
 /** A limit package: higher daily limits for a set time (prices for 1, 6 and 12 months; '' = not for sale yet). */
-export interface Package { id: string; name: string; ai: number; images: number; papers: number; prices: Record<string, string> }
+export interface Package { id: string; name: string; ai: number; images: number; papers: number; prices: Record<string, string>; retired?: boolean }
 /** A credit pack: paid once, spent only after the day's limits run out (1 AI use or 1 picture = 1 credit). */
 export interface CreditPack { id: string; credits: number; price: string }
 
@@ -38,6 +39,17 @@ function fromSetting<T>(key: string, def: T): T {
   try { const v = getSetting(key); return v ? JSON.parse(v) as T : def } catch { return def }
 }
 export const packages = () => fromSetting('packages', DEFAULT_PACKAGES)
+/** Packages taken off sale that teachers still hold: they keep working until they end. */
+const retired = () => fromSetting<Package[]>('packages_retired', [])
+/** Saves the admin's list; a removed package that teachers still hold is kept as retired, not lost. */
+export function savePackages(list: Package[]) {
+  const ids = new Set(list.map((p) => p.id))
+  const held = new Set((db.prepare('SELECT DISTINCT package_id id FROM users WHERE package_id IS NOT NULL AND package_until > ?').all(Date.now()) as { id: string }[]).map((r) => r.id))
+  const keep = [...packages(), ...retired()].filter((p) => !ids.has(p.id) && held.has(p.id))
+  const seen = new Set<string>()
+  setSetting('packages', JSON.stringify(list))
+  setSetting('packages_retired', JSON.stringify(keep.filter((p) => !seen.has(p.id) && seen.add(p.id)).map((p) => ({ ...p, retired: true }))))
+}
 export const creditPacks = () => fromSetting('credit_packs', DEFAULT_PACKS)
 
 const int = (v: unknown, max: number) => Math.min(max, Math.max(0, Math.floor(Number(v)) || 0))
@@ -48,7 +60,8 @@ export function cleanPackages(v: unknown): Package[] {
   if (!Array.isArray(v)) return packages()
   const seen = new Set<string>()
   return v.slice(0, 6).map((p, i) => {
-    let id = slug(p?.id, i, 'p'); while (seen.has(id)) id += 'x'; seen.add(id)
+    // a new package gets a new random id, never the id of an old one that teachers may still hold
+    let id = String(p?.id ?? '').replace(/[^a-z0-9_-]/gi, '').slice(0, 20) || `p${randomBytes(4).toString('hex')}`; while (seen.has(id)) id += 'x'; seen.add(id)
     return { id, name: String(p?.name ?? '').trim().slice(0, 40) || `প্যাকেজ ${i + 1}`, ai: int(p?.ai, 10000), images: int(p?.images, 10000), papers: int(p?.papers, 10000),
       prices: Object.fromEntries(PLAN_MONTHS.map((m) => [String(m), price(p?.prices?.[m])])) }
   })
@@ -66,7 +79,7 @@ export function cleanPacks(v: unknown): CreditPack[] {
 export function activePackage(userId: number): (Package & { until: number }) | null {
   const u = db.prepare('SELECT package_id, package_until FROM users WHERE id = ?').get(userId) as { package_id: string | null; package_until: number | null } | undefined
   if (!u?.package_id || (u.package_until ?? 0) <= Date.now()) return null
-  const p = packages().find((x) => x.id === u.package_id)
+  const p = packages().find((x) => x.id === u.package_id) ?? retired().find((x) => x.id === u.package_id)
   return p ? { ...p, until: u.package_until! } : null
 }
 export const creditsOf = (userId: number) => (db.prepare('SELECT credits FROM users WHERE id = ?').get(userId) as { credits: number } | undefined)?.credits ?? 0

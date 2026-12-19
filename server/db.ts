@@ -179,6 +179,14 @@ if (!(db.prepare('PRAGMA table_info(memory_examples)').all() as { name: string }
       expires_at INTEGER NOT NULL,
       tries INTEGER NOT NULL DEFAULT 0
     );`)
+  // every TrxID ever sent stays here, even when the account or its history is deleted, so it cannot be used twice
+  db.exec(`CREATE TABLE IF NOT EXISTS trx_used (trx_id TEXT PRIMARY KEY, user_id INTEGER, username TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
+    INSERT OR IGNORE INTO trx_used(trx_id, user_id, username, created_at)
+      SELECT s.trx_id, s.user_id, COALESCE(u.username, ''), s.created_at FROM subscriptions s LEFT JOIN users u ON u.id = s.user_id;`)
+  // what the AI really wrote (a hash of each question's stem), so learning only trusts real AI questions
+  db.exec(`CREATE TABLE IF NOT EXISTS ai_outputs (hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS ai_usage_user_time ON ai_usage(user_id, created_at);
+    CREATE INDEX IF NOT EXISTS ai_usage_user_job ON ai_usage(user_id, job);`)
   // limit packages (set limits for a set price and time) and credits (pay once, use until spent)
   const ucols4 = new Set((db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name))
   if (!ucols4.has('credits')) db.exec(`ALTER TABLE users ADD COLUMN package_id TEXT;

@@ -5,7 +5,7 @@ import { requireUser, requireAdmin, hashPassword, encrypt, decrypt } from '../au
 import { callAi, listModels, AiError } from '../ai/providers.ts'
 import type { ProviderInfo, MemoryRule, MemoryExample, MemoryCorrection, Question } from '../../shared/types.ts'
 import { modelReport } from '../ai/health.ts'
-import { extendPlan, extendPackage, addCredits, packages, creditPacks, cleanPackages, cleanPacks, PLAN_MONTHS } from '../plan.ts'
+import { extendPlan, extendPackage, addCredits, packages, creditPacks, cleanPackages, cleanPacks, savePackages, PLAN_MONTHS } from '../plan.ts'
 import { mailReady, sendMail, testMail } from '../mail.ts'
 
 export const admin = Router()
@@ -56,6 +56,7 @@ admin.put('/users/:id', (req, res) => {
   // check everything before writing anything
   if (password && String(password).length < 6) return fail(res, 'short')
   if (name !== undefined && !String(name).trim()) return fail(res, 'name_required')
+  if (role !== undefined && role !== 'admin' && role !== 'teacher') return fail(res, 'invalid')
   db.prepare('UPDATE users SET name = COALESCE(?, name), role = COALESCE(?, role), active = COALESCE(?, active), daily_ai_limit = ? WHERE id = ?')
     .run(name === undefined ? null : String(name).trim(), role ?? null, active === undefined ? null : active ? 1 : 0, limitOf(dailyAiLimit), id)
   const plan = planOfBody(req.body ?? {})
@@ -76,7 +77,7 @@ admin.delete('/users/:id', (req, res) => {
   const id = Number(req.params.id)
   if (id === req.user!.id) return fail(res, 'self')
   // the teacher's questions stay in the bank, with the admin, shared
-  db.prepare('UPDATE questions SET owner_id = ?, shared = 1 WHERE owner_id = ?').run(req.user!.id, id)
+  db.prepare('UPDATE questions SET owner_id = ? WHERE owner_id = ?').run(req.user!.id, id)
   db.prepare('DELETE FROM users WHERE id = ?').run(id)
   res.json({ ok: true })
 })
@@ -132,8 +133,12 @@ admin.post('/providers/models', async (req, res) => {
   const b = req.body ?? {}
   const p = b.id ? getP(Number(b.id)) : undefined
   try {
+    // a saved key goes only to its own saved address; a new address needs the key typed again
+    const baseUrl = String(b.baseUrl ?? p?.base_url ?? '')
+    if (p && !b.apiKey && baseUrl !== p.base_url) return void res.status(400).json({ error: 'invalid', message: 'নতুন ঠিকানার জন্য API key আবার দিন' })
+    if (baseUrl && !/^https?:\/\//i.test(baseUrl)) return void res.status(400).json({ error: 'invalid', message: 'ঠিকানা http:// বা https:// দিয়ে শুরু হবে' })
     const models = await listModels({
-      kind: p?.kind ?? b.kind, baseUrl: b.baseUrl ?? p?.base_url ?? '',
+      kind: p?.kind ?? b.kind, baseUrl,
       apiKey: b.apiKey || (p ? decrypt(p.api_key_enc) : ''), model: '',
     })
     res.json({ models })
@@ -312,7 +317,7 @@ admin.put('/settings', (req, res) => {
   if (b.signupOpen !== undefined) setSetting('signup_open', b.signupOpen ? '1' : '0')
   for (const k of ['free_ai_per_day', 'free_images_per_day', 'free_papers'] as const)
     if (b[k] !== undefined) setSetting(k, String(Math.max(0, Math.floor(Number(b[k])) || 0)))
-  if (b.packages !== undefined) setSetting('packages', JSON.stringify(cleanPackages(b.packages)))
+  if (b.packages !== undefined) savePackages(cleanPackages(b.packages))
   if (b.credit_packs !== undefined) setSetting('credit_packs', JSON.stringify(cleanPacks(b.credit_packs)))
   for (const m of PLAN_MONTHS) if (b[`price_${m}`] !== undefined) setSetting(`price_${m}`, String(b[`price_${m}`]).trim().slice(0, 20))
   for (const k of ['pay_bkash', 'pay_nagad', 'pay_note', 'site_url', 'mail_from'] as const)

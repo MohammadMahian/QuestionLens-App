@@ -186,7 +186,8 @@ account.post('/me/delete', requireUser, (req, res) => {
   db.exec('BEGIN')
   try {
     // ids are unique across the bank, so moving the rows cannot collide
-    db.prepare('UPDATE questions SET owner_id = ?, shared = 1 WHERE owner_id = ?').run(admin.id, me.id)
+    // questions the teacher kept private stay private
+    db.prepare('UPDATE questions SET owner_id = ? WHERE owner_id = ?').run(admin.id, me.id)
     db.prepare('DELETE FROM users WHERE id = ?').run(me.id) // papers, profile, sessions and requests go with it
     db.exec('COMMIT')
   } catch (e) { db.exec('ROLLBACK'); throw e }
@@ -232,13 +233,17 @@ account.post('/me/subscribe', requireUser, (req, res) => {
     item = c.id; credits = c.credits; amount = c.price
   }
   if (kind !== 'credits' && !PLAN_MONTHS.includes(months as 1)) return void res.status(400).json(bad('প্ল্যান বাছাই করুন'))
-  if (kind === 'package' && !amount) return void res.status(400).json(bad('এই প্যাকেজের দাম এখনো ঠিক হয়নি'))
+  if (!amount) return void res.status(400).json(bad('এর দাম এখনো ঠিক হয়নি — পরে আবার চেষ্টা করুন'))
+  // a running package is extended, not swapped: buying another one would throw away paid time
+  const run = activePackage(u.id)
+  if (kind === 'package' && run && run.id !== item) return void res.status(409).json(bad(`আপনার "${run.name}" প্যাকেজ এখনো চলছে — মেয়াদ শেষ হলে অন্য প্যাকেজ নিন, বা এটির মেয়াদ বাড়ান`, 'package_running'))
   if (!['bkash', 'nagad'].includes(method)) return void res.status(400).json(bad('পেমেন্টের মাধ্যম বাছাই করুন'))
   if (!sender) return void res.status(400).json(bad('যে নম্বর থেকে টাকা পাঠিয়েছেন সেটি সঠিকভাবে দিন'))
   if (!/^[A-Z0-9]{6,30}$/.test(trx)) return void res.status(400).json(bad('ট্রানজেকশন আইডি (TrxID) সঠিকভাবে দিন'))
   if (db.prepare("SELECT 1 FROM subscriptions WHERE user_id = ? AND status = 'pending'").get(u.id)) return void res.status(409).json(bad('আগের অনুরোধটি এখনো যাচাই হচ্ছে — অনুমোদনের পর নতুন অনুরোধ দিন', 'pending'))
-  if (db.prepare('SELECT 1 FROM subscriptions WHERE trx_id = ?').get(trx)) return void res.status(409).json(bad('এই TrxID আগেই জমা দেওয়া হয়েছে', 'duplicate'))
+  if (db.prepare('SELECT 1 FROM trx_used WHERE trx_id = ?').get(trx)) return void res.status(409).json(bad('এই TrxID আগেই জমা দেওয়া হয়েছে', 'duplicate'))
   db.prepare('INSERT INTO subscriptions(user_id, kind, item, item_name, credits, months, amount, method, sender, trx_id, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(u.id, kind, item, itemName, credits, months, amount, method, sender, trx, Date.now())
+  db.prepare('INSERT OR IGNORE INTO trx_used(trx_id, user_id, username, created_at) VALUES(?, ?, ?, ?)').run(trx, u.id, u.username, Date.now())
   res.json({ ok: true })
 })
