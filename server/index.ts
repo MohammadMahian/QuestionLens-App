@@ -10,6 +10,7 @@ import { ai } from './routes/ai.ts'
 import { admin } from './routes/admin.ts'
 import { feedback } from './routes/feedback.ts'
 import { exportRoute } from './routes/export.ts'
+import { mailReady } from './mail.ts'
 
 seedDefaults()
 
@@ -55,6 +56,14 @@ app.use('/api', (req, res, next) => {
   next()
 })
 app.use('/api', loadUser)
+// A new teacher confirms their email first: until then only signing in/out and the code step work.
+const BEFORE_CHECK = /^\/api\/(setup|me|login|logout|signup|taxonomy|password\/(forgot|reset)|me\/email\/(send|verify))$/
+app.use('/api', (req, res, next) => {
+  const u = req.user
+  if (u && u.role !== 'admin' && u.email && !u.emailVerified && mailReady() && !BEFORE_CHECK.test(req.originalUrl.split('?')[0]))
+    return void res.status(403).json({ error: 'email_unverified', message: 'আগে ইমেইলে আসা কোড দিয়ে ইমেইল যাচাই করুন' })
+  next()
+})
 // Request bodies: small by default. Only logged-in users get room for pictures and papers, and only where needed.
 const small = express.json({ limit: '200kb' }), big = express.json({ limit: '60mb' })
 const BIG = /^\/api\/(ai\/run|export\/pdf|feedback|questions|papers\/|profile|admin\/)/

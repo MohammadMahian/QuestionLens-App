@@ -14,6 +14,7 @@ import { AdminApp } from './AdminApp.tsx'
 import { LangToggle, ThemeToggle } from './components/Toggles.tsx'
 import { AccountPage } from './pages/Account.tsx'
 import { Avatar } from './components/Avatar.tsx'
+import { EmailGate, siteMail } from './components/EmailVerify.tsx'
 import { PlansPage } from './pages/Plans.tsx'
 
 export type Page = 'create' | 'bank' | 'paper' | 'plans' | 'help' | 'feedback' | 'account'
@@ -55,7 +56,17 @@ export function App() {
   if (status === 'setup') return <div className="grid min-h-screen place-items-center p-6 text-center text-slate-500">{useUi.getState().lang === 'bn' ? 'ওয়েবসাইটটি এখনো চালু হয়নি।' : 'This website is not ready yet.'}</div>
   // a password-reset link opens its form even on a device that is logged in
   if (status === 'login' || resetToken()) return <><LoginPage setup={false} /><Toaster /></>
-  return <><Shell /><Toaster /></>
+  return <><TeacherApp /><Toaster /></>
+}
+
+/** A teacher with an unconfirmed email sees only the code page (when the site can send email). */
+function TeacherApp() {
+  const user = useAuth((s) => s.user)
+  const [mail, setMail] = useState<boolean | null>(null)
+  useEffect(() => { siteMail().then(setMail) }, [])
+  const gate = !!user && user.role !== 'admin' && !!user.email && !user.emailVerified
+  if (gate && mail === null) return <div className="grid min-h-screen place-items-center"><Spinner className="size-8" /></div>
+  return gate && mail ? <EmailGate /> : <Shell />
 }
 
 function Shell() {
