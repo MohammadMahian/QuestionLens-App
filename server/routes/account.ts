@@ -1,13 +1,13 @@
 // Teachers' own accounts: sign up, forgotten password by email, profile, plan and subscription requests.
 import { Router, type Request } from 'express'
-import { randomBytes, createHash } from 'node:crypto'
+import { randomBytes, createHash, randomInt } from 'node:crypto'
 import { db, getSetting } from '../db.ts'
 import {
   hashPassword, verifyPassword, createSession, requireUser, findUserForLogin, toUser, endSessions, sessionToken,
   type UserRow,
 } from '../auth.ts'
 import { limitsFor, freeLimits, usedToday, prices, paymentInfo, PLAN_MONTHS } from '../plan.ts'
-import { mailReady, sendMail, resetMail } from '../mail.ts'
+import { mailReady, sendMail, resetMail, codeMail, notifyPasswordChanged } from '../mail.ts'
 
 export const account = Router()
 
@@ -56,6 +56,7 @@ account.post('/signup', (req, res) => {
   const id = Number(r.lastInsertRowid)
   db.prepare('INSERT INTO profiles(user_id, data) VALUES(?, ?)').run(id, JSON.stringify({ institution }))
   createSession(res, id, isSecure(req))
+  if (mailReady()) void sendCode(id).catch((e) => console.error('code mail failed:', (e as Error).message))
   res.json({ user: toUser(db.prepare('SELECT * FROM users WHERE id = ?').get(id) as unknown as UserRow) })
 })
 
@@ -91,6 +92,9 @@ account.post('/password/reset', (req, res) => {
   db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(password), row.user_id)
   db.prepare('UPDATE password_resets SET used = 1 WHERE user_id = ?').run(row.user_id)
   endSessions(row.user_id)
+  // reaching the reset link proves the address works
+  db.prepare("UPDATE users SET email_verified = 1 WHERE id = ? AND email != ''").run(row.user_id)
+  notifyPasswordChanged(db.prepare('SELECT name, email FROM users WHERE id = ?').get(row.user_id) as { name: string; email: string })
   res.json({ ok: true })
 })
 
@@ -104,8 +108,49 @@ account.put('/me', requireUser, (req, res) => {
   if (email && !EMAIL.test(email)) return void res.status(400).json(bad('সঠিক ইমেইল ঠিকানা দিন'))
   if (!email && req.user!.role !== 'admin') return void res.status(400).json(bad('ইমেইল দিন — পাসওয়ার্ড ভুলে গেলে এতে লিংক যাবে'))
   if (email && db.prepare('SELECT 1 FROM users WHERE email = ? COLLATE NOCASE AND id != ?').get(email, req.user!.id)) return void res.status(409).json(bad('এই ইমেইল অন্য একটি অ্যাকাউন্টে আছে', 'duplicate'))
-  db.prepare('UPDATE users SET name = ?, phone = ?, email = ? WHERE id = ?').run(name, phone, email, req.user!.id)
+  const changed = email.toLowerCase() !== String(req.user!.email ?? '').toLowerCase()
+  db.prepare(`UPDATE users SET name = ?, phone = ?, email = ?${changed ? ', email_verified = 0' : ''} WHERE id = ?`).run(name, phone, email, req.user!.id)
+  if (changed && email && mailReady()) void sendCode(req.user!.id).catch((e) => console.error('code mail failed:', (e as Error).message))
   res.json({ user: toUser(db.prepare('SELECT * FROM users WHERE id = ?').get(req.user!.id) as unknown as UserRow) })
+})
+
+// ---------- email check: a 6-digit code sent to the address ----------
+async function sendCode(userId: number) {
+  const u = db.prepare('SELECT name, email FROM users WHERE id = ?').get(userId) as { name: string; email: string } | undefined
+  if (!u?.email) throw new Error('no email')
+  const code = String(randomInt(0, 1_000_000)).padStart(6, '0')
+  db.prepare('INSERT OR REPLACE INTO email_codes(user_id, email, code_hash, expires_at, tries) VALUES(?, ?, ?, ?, 0)')
+    .run(userId, u.email.toLowerCase(), sha(userId + ':' + code), Date.now() + 15 * 60_000)
+  const m = codeMail(u.name, code)
+  await sendMail(u.email, `QuestionLens — ইমেইল যাচাইয়ের কোড ${code}`, m.text, m.html)
+}
+
+account.post('/me/email/send', requireUser, async (req, res) => {
+  const u = req.user!
+  if (!u.email) return void res.status(400).json(bad('আগে অ্যাকাউন্টে ইমেইল দিন'))
+  if (u.emailVerified) return void res.json({ ok: true, verified: true })
+  if (!mailReady()) return void res.status(503).json(bad('ইমেইল পাঠানো এখনো চালু হয়নি — অ্যাডমিনের সাথে যোগাযোগ করুন', 'mail_off'))
+  if (tooMany(`code|${u.id}`, 1, 60_000) || tooMany(`code-h|${u.id}`, 5, 3600_000)) return void res.status(429).json(bad('একটু পরে আবার কোড চান (প্রতি মিনিটে একবার, ঘণ্টায় ৫ বার)', 'too_many'))
+  try { await sendCode(u.id) } catch (e) {
+    console.error('code mail failed:', (e as Error).message)
+    return void res.status(502).json(bad('ইমেইল পাঠানো যায়নি — ঠিকানা ঠিক আছে কিনা দেখুন, বা পরে চেষ্টা করুন', 'mail_failed'))
+  }
+  res.json({ ok: true })
+})
+
+account.post('/me/email/verify', requireUser, (req, res) => {
+  const u = req.user!
+  const code = String(req.body?.code ?? '').replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d))).replace(/\D/g, '')
+  const row = db.prepare('SELECT * FROM email_codes WHERE user_id = ?').get(u.id) as { email: string; code_hash: string; expires_at: number; tries: number } | undefined
+  if (!row || row.expires_at < Date.now() || row.email !== String(u.email ?? '').toLowerCase()) return void res.status(400).json(bad('কোডের মেয়াদ শেষ — নতুন কোড চান', 'code_expired'))
+  if (row.tries >= 5) return void res.status(400).json(bad('অনেকবার ভুল কোড দেওয়া হয়েছে — নতুন কোড চান', 'code_expired'))
+  if (sha(u.id + ':' + code) !== row.code_hash) {
+    db.prepare('UPDATE email_codes SET tries = tries + 1 WHERE user_id = ?').run(u.id)
+    return void res.status(400).json(bad('কোড মেলেনি — ইমেইলের ৬ সংখ্যার কোডটি আবার দেখে লিখুন', 'bad_code'))
+  }
+  db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(u.id)
+  db.prepare('DELETE FROM email_codes WHERE user_id = ?').run(u.id)
+  res.json({ user: toUser(db.prepare('SELECT * FROM users WHERE id = ?').get(u.id) as unknown as UserRow) })
 })
 
 account.put('/me/auto-share', requireUser, (req, res) => {

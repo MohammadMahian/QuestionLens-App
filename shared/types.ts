@@ -41,6 +41,8 @@ export interface User {
   plan?: PlanKind
   planKind?: PlanKind
   planUntil?: number | null
+  /** the email address was confirmed with a code sent to it */
+  emailVerified?: boolean
 }
 
 export type ProviderKind = 'anthropic' | 'openai' | 'gemini' | 'custom'

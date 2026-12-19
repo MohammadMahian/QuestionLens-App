@@ -2,6 +2,7 @@
 import { Router } from 'express'
 import { db } from '../db.ts'
 import { checkAiLimits } from '../plan.ts'
+import { mailReady } from '../mail.ts'
 import { decrypt, requireUser } from '../auth.ts'
 import { callAi, AiError, type AiImage } from '../ai/providers.ts'
 import { buildSystem, generateText, analyzeText, improveText, docText } from '../ai/prompt.ts'
@@ -73,6 +74,9 @@ ai.post('/run', requireUser, async (req, res) => {
     const job = String(req.body?.job ?? '').slice(0, 40)
     // pages read offline arrive as text only; the client says how many pages they were
     const pages = Math.max(images.length, Math.min(50, Number(req.body?.pages) || 0))
+    // teachers confirm their email before using AI (only once the site can send email)
+    if (user.role !== 'admin' && user.email && !user.emailVerified && mailReady())
+      throw new AiError('email', 'AI ব্যবহারের আগে ইমেইল যাচাই করুন — অ্যাকাউন্ট পাতায় ইমেইলে আসা ৬ সংখ্যার কোড দিন')
     checkAiLimits(user, job, pages, Math.min(100, Number(req.body?.jobPages) || 0))
     // Guide pages read offline in the browser (OCR). With this text any model can analyze, even one without vision.
     const pageText = task === 'analyze' ? String(req.body?.pageText ?? '').trim().slice(0, 20000) : ''
@@ -145,6 +149,6 @@ ai.post('/run', requireUser, async (req, res) => {
         .run(user.id, provider?.id ?? null, String(task), e.code, Date.now())
     }
     if (streaming) { if (!res.writableEnded) { send({ t: 'error', error: e.code, message: e.message }); res.end() } }
-    else if (!res.headersSent) res.status(e.code === 'limit' || e.code === 'plan_limit' ? 429 : e.code === 'bad_request' ? 400 : 502).json({ error: e.code, message: e.message })
+    else if (!res.headersSent) res.status(e.code === 'limit' || e.code === 'plan_limit' ? 429 : e.code === 'email' ? 403 : e.code === 'bad_request' ? 400 : 502).json({ error: e.code, message: e.message })
   }
 })

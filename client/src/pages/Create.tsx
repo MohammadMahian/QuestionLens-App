@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { EmailVerify } from '../components/EmailVerify.tsx'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { Layers, Presentation } from 'lucide-react'
@@ -64,6 +65,7 @@ export function CreatePage() {
           { value: 'doc', label: <span className="flex items-center gap-1.5"><Presentation className="size-4" />{t('স্লাইড / অ্যাসাইনমেন্ট', 'Slides / assignment')}</span> },
         ]} />
       </div>
+      <EmailVerify compact />
       <FreeLimitBar />
       {kind === 'single' && <SingleCreate />}
       {kind === 'board' && <BoardCreate />}

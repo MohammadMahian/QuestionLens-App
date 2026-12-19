@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { EmailVerify } from '../components/EmailVerify.tsx'
 import { LayoutDashboard, Users, Bot, Brain, ListTree, Activity, Plus, Trash2, Pencil, PlugZap, Star, Download, Upload, Check, RefreshCw, Sigma, ChevronRight, ShieldCheck, LogOut, UserRound, Library, Search, ChevronUp, ChevronDown, MessageSquareWarning, Menu, KeyRound, Copy, Eye, EyeOff, Crown } from 'lucide-react'
 import { PlansTab } from './AdminPlans.tsx'
 import { Q_TYPES, type Question, type MemoryCorrection, type MemoryExample, type MemoryRule, type ProviderInfo, type ProviderKind, type TaxonomyItem, type Role } from '../../../shared/types.ts'
@@ -319,6 +320,7 @@ function Dashboard() {
   }
   return (
     <div className="space-y-4">
+      <EmailVerify />
       {alerts.length > 0 && (
         <Card title={t('মনোযোগ দরকার', 'Needs attention')}>
           <ul className="space-y-2 p-4">

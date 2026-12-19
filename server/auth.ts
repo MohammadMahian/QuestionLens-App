@@ -48,10 +48,11 @@ export function decrypt(blob: string): string {
 const COOKIE = 'ql_session'
 const MAX_AGE = 30 * 24 * 3600 * 1000
 
-export interface UserRow { id: number; username: string; name: string; role: 'admin' | 'teacher'; active: number; daily_ai_limit: number | null; password_hash: string; phone: string; email: string; plan_kind: string; plan_until: number | null; auto_share: number }
+export interface UserRow { id: number; username: string; name: string; role: 'admin' | 'teacher'; active: number; daily_ai_limit: number | null; password_hash: string; phone: string; email: string; plan_kind: string; plan_until: number | null; auto_share: number; email_verified?: number }
 export const toUser = (r: UserRow): User => ({
   id: r.id, username: r.username, name: r.name, role: r.role, active: !!r.active, dailyAiLimit: r.daily_ai_limit,
   phone: r.phone ?? '', email: r.email ?? '', autoShare: r.auto_share !== 0, plan: planOf(r), planKind: (r.plan_kind ?? 'free') as PlanKind, planUntil: r.plan_until ?? null,
+  emailVerified: !!r.email && r.email_verified === 1,
 })
 
 /** Ends every session of a user (password change, reset, "log out everywhere"), except `keep`. */

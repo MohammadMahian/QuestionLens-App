@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { KeyRound, UserRound, LogOut, Crown, Share2, MonitorSmartphone, Trash2, Pencil, Check, Copy } from 'lucide-react'
 import { useAuth } from '../store/auth.ts'
+import { EmailVerify } from '../components/EmailVerify.tsx'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { api, errorText } from '../lib/api.ts'
 import { Badge, Button, Card, Field, Input, Modal, Segmented, Switch, toast, cx } from '../components/ui.tsx'
@@ -29,6 +30,7 @@ export function AccountPage() {
     <div className="mx-auto max-w-2xl space-y-5">
       <h1 className="text-2xl font-bold">{t('অ্যাকাউন্ট', 'Account')}</h1>
       <ProfileCard />
+      <EmailVerify />
       {plan && <PlanCard plan={plan} reload={loadPlan} />}
       <Card title={<span className="flex items-center gap-2"><Share2 className="size-4.5 text-slate-400" />{t('প্রশ্ন শেয়ার', 'Sharing questions')}</span>}>
         <div className="p-5">

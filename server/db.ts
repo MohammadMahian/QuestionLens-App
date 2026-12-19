@@ -168,6 +168,17 @@ if (!(db.prepare('PRAGMA table_info(memory_examples)').all() as { name: string }
   // one AI job (a full paper is several calls) counts once; pages sent count against the free page limit
   const ucols = new Set((db.prepare('PRAGMA table_info(ai_usage)').all() as { name: string }[]).map((c) => c.name))
   if (!ucols.has('job')) db.exec("ALTER TABLE ai_usage ADD COLUMN job TEXT; ALTER TABLE ai_usage ADD COLUMN images INTEGER NOT NULL DEFAULT 0;")
+  // email check: accounts made before this count as checked; new sign-ups get a 6-digit code by email
+  const ucols3 = new Set((db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name))
+  if (!ucols3.has('email_verified')) db.exec(`ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0;
+      UPDATE users SET email_verified = 1 WHERE email != '';`)
+  db.exec(`CREATE TABLE IF NOT EXISTS email_codes (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      email TEXT NOT NULL,
+      code_hash TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      tries INTEGER NOT NULL DEFAULT 0
+    );`)
 }
 
 // Madrasa subjects (added after first release): insert the ones that are missing.

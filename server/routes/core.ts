@@ -1,5 +1,6 @@
 // Setup, login, profile, question bank, papers, taxonomy (read).
 import { Router } from 'express'
+import { notifyPasswordChanged } from '../mail.ts'
 import { db, getSetting, sampleKey } from '../db.ts'
 import {
   hashPassword, verifyPassword, createSession, destroySession, requireUser, findUserForLogin, toUser,
@@ -52,6 +53,7 @@ core.post('/me/password', requireUser, (req, res) => {
   if (String(next ?? '').length < 6) return void res.status(400).json({ error: 'short' })
   db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(next)), row.id)
   endSessions(row.id, sessionToken(req)) // other devices must log in with the new password
+  notifyPasswordChanged(row)
   res.json({ ok: true })
 })
 
