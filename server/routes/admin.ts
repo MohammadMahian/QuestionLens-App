@@ -57,8 +57,10 @@ admin.put('/users/:id', (req, res) => {
   if (password && String(password).length < 6) return fail(res, 'short')
   if (name !== undefined && !String(name).trim()) return fail(res, 'name_required')
   if (role !== undefined && role !== 'admin' && role !== 'teacher') return fail(res, 'invalid')
-  db.prepare('UPDATE users SET name = COALESCE(?, name), role = COALESCE(?, role), active = COALESCE(?, active), daily_ai_limit = ? WHERE id = ?')
-    .run(name === undefined ? null : String(name).trim(), role ?? null, active === undefined ? null : active ? 1 : 0, limitOf(dailyAiLimit), id)
+  db.prepare('UPDATE users SET name = COALESCE(?, name), role = COALESCE(?, role), active = COALESCE(?, active) WHERE id = ?')
+    .run(name === undefined ? null : String(name).trim(), role ?? null, active === undefined ? null : active ? 1 : 0, id)
+  // the teacher's own AI limit changes only when the admin sends it
+  if (dailyAiLimit !== undefined) db.prepare('UPDATE users SET daily_ai_limit = ? WHERE id = ?').run(limitOf(dailyAiLimit), id)
   const plan = planOfBody(req.body ?? {})
   if (plan) db.prepare('UPDATE users SET plan_kind = ?, plan_until = ? WHERE id = ?').run(plan.kind, plan.until, id)
   // this teacher's own free limits (empty = the site's); saving them answers any open request

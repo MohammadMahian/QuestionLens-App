@@ -16,6 +16,22 @@ interface AuthState {
   loadTaxonomy: () => Promise<void>
 }
 
+// Drafts the browser keeps between visits (open paper, made questions, slides with student names).
+// They belong to one account: on log out, or when another account logs in, they are wiped.
+const DRAFTS = ['questionlens-paper', 'questionlens-board', 'questionlens-create', 'questionlens-create-kind', 'questionlens-doc']
+const OWNER = 'questionlens-owner'
+function clearDrafts() { for (const k of DRAFTS) localStorage.removeItem(k) }
+/** True when the drafts were someone else's and were wiped: the page must reload to forget them. */
+function claimDrafts(user: User | null): boolean {
+  if (!user) return false
+  const owner = localStorage.getItem(OWNER)
+  localStorage.setItem(OWNER, String(user.id))
+  if (owner === String(user.id)) return false
+  if (owner === null && !DRAFTS.some((k) => localStorage.getItem(k))) return false
+  clearDrafts()
+  return true
+}
+
 export const useAuth = create<AuthState>()((set, get) => ({
   status: 'loading',
   user: null,
@@ -24,11 +40,13 @@ export const useAuth = create<AuthState>()((set, get) => ({
     const { needsSetup } = await api<{ needsSetup: boolean }>('/setup')
     if (needsSetup) return set({ status: 'setup' })
     const { user } = await api<{ user: User | null }>('/me')
+    if (claimDrafts(user)) return void location.reload()
     set({ user, status: user ? 'ready' : 'login' })
     if (user) await get().loadTaxonomy()
   },
   login: async (username, password) => {
     const { user } = await api<{ user: User }>('/login', { body: { username, password } })
+    if (claimDrafts(user)) return void location.reload()
     set({ user, status: 'ready' })
     await get().loadTaxonomy()
   },
@@ -38,6 +56,7 @@ export const useAuth = create<AuthState>()((set, get) => ({
   },
   signup: async (f) => {
     const { user } = await api<{ user: User }>('/signup', { body: f })
+    if (claimDrafts(user)) return void location.reload()
     set({ user, status: 'ready' })
     await get().loadTaxonomy()
   },
@@ -47,7 +66,9 @@ export const useAuth = create<AuthState>()((set, get) => ({
   },
   logout: async () => {
     await api('/logout', { body: {} }).catch(() => {})
-    set({ user: null, status: 'login' })
+    // the next person at this computer must not see this teacher's drafts
+    clearDrafts(); localStorage.removeItem(OWNER)
+    location.replace(location.pathname.startsWith('/admin') ? '/admin' : '/')
   },
   loadTaxonomy: async () => { set({ taxonomy: await api<TaxonomyItem[]>('/taxonomy') }) },
 }))
