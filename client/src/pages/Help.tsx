@@ -38,7 +38,7 @@ export function HelpPage() {
       t('ফ্রি প্ল্যানে দিনে কয়েকবার AI, কয়েকটি ছবি আর সীমিত প্রশ্নপত্র সংরক্ষণ করা যায়। দিনের হিসাব রাত ১২টায় (বাংলাদেশ সময়) নতুন হয়।', 'The free plan allows a few AI uses and pictures a day and a few saved papers. The day resets at midnight, Bangladesh time.'),
       t('লিমিট প্যাকেজ: ১, ৬ বা ১২ মাসের জন্য বেশি দৈনিক লিমিট। আনলিমিটেড: যত খুশি ব্যবহার।', 'Limit package: higher daily limits for 1, 6 or 12 months. Unlimited: use as much as you like.'),
       t('ক্রেডিট: একবার কিনলে মেয়াদ শেষ হয় না। দিনের লিমিট শেষ হলে তবেই খরচ হয়: ১ বার AI বা ১টি ছবি = ১ ক্রেডিট।', 'Credits never expire. They are spent only after the day\'s limit: 1 AI use or 1 picture = 1 credit.'),
-      t('"সাবস্ক্রিপশন" পাতা থেকে bKash/Nagad-এ টাকা পাঠিয়ে TrxID দিন। অ্যাডমিন যাচাই করলেই চালু হবে।', 'On the Subscription page, pay by bKash/Nagad and enter the TrxID. It starts once the admin checks it.'),
+      t('"সাবস্ক্রিপশন" পাতা থেকে bKash/Nagad/Upay-এ টাকা পাঠিয়ে TrxID দিন। অ্যাডমিন যাচাই করলেই চালু হবে।', 'On the Subscription page, pay by bKash, Nagad or Upay and enter the TrxID. It starts once the admin checks it.'),
     ] },
   ]
   return (

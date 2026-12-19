@@ -3,9 +3,10 @@ import { KeyRound, LogOut, Crown, Share2, MonitorSmartphone, Trash2, Pencil, Che
 import { useAuth } from '../store/auth.ts'
 import { EmailVerify } from '../components/EmailVerify.tsx'
 import { Avatar, squarePicture } from '../components/Avatar.tsx'
+import { PayLogo, PAY_METHODS, PAY_NAME, type PayMethod } from '../components/PayLogo.tsx'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { api, errorText } from '../lib/api.ts'
-import { Badge, Button, Card, Field, Input, Modal, Segmented, Switch, toast, cx } from '../components/ui.tsx'
+import { Badge, Button, Card, Field, Input, Modal, Switch, toast, cx } from '../components/ui.tsx'
 
 export interface PlanInfo {
   plan: 'free' | 'paid' | 'unlimited'; planKind: string; until: number | null
@@ -14,7 +15,7 @@ export interface PlanInfo {
   free?: { aiPerDay: number; imagesPerDay: number; papers: number }
   used: { ai: number; images: number; papers: number }
   prices: Record<string, string>
-  payment: { bkash: string; nagad: string; note: string }
+  payment: { bkash: string; nagad: string; upay: string; note: string }
   limitRequest: { note: string; at: number } | null
   packages: { id: string; name: string; ai: number; images: number; papers: number; prices: Record<string, string> }[]
   creditPacks: { id: string; credits: number; price: string }[]
@@ -186,7 +187,7 @@ export function PlanCard({ plan, reload, noBuy = false }: { plan: PlanInfo; relo
                 <li key={r.id} className="flex flex-wrap items-center gap-2 py-2">
                   <span>{r.kind === 'credits' ? t(`${uiNum(r.credits)} ক্রেডিট`, `${r.credits} credits`) : <>{r.kind === 'package' ? `${r.itemName} · ` : t('আনলিমিটেড · ', 'Unlimited · ')}{t(`${uiNum(r.months)} মাস`, `${r.months} month${r.months > 1 ? 's' : ''}`)}</>}</span>
                   {r.amount && <span className="text-slate-500">৳{uiNum(r.amount)}</span>}
-                  <span className="text-slate-500">{r.method === 'bkash' ? 'bKash' : 'Nagad'} · {r.trxId}</span>
+                  <span className="text-slate-500">{PAY_NAME[r.method as PayMethod] ?? r.method} · {r.trxId}</span>
                   <span className="ml-auto">{statusBadge(r.status)}</span>
                   {r.note && <span className="w-full text-xs text-slate-500">{r.note}</span>}
                 </li>
@@ -236,18 +237,20 @@ export function BuyModal({ open, onClose, plan, offer: given, onDone }: { open: 
   const t = useT()
   const lang = useUi((s) => s.lang)
   const offer = given ?? unlimitedOffer(plan, t)
-  const methods = (['bkash', 'nagad'] as const).filter((m) => plan.payment[m])
+  const methods = PAY_METHODS.filter((m) => plan.payment[m])
   const [pick, setPick] = useState(offer.options[0]?.value ?? '1')
   const months = offer.options.some((o) => o.value === pick) ? pick : offer.options[0]?.value ?? '1'
-  const [method, setMethod] = useState<'bkash' | 'nagad'>(methods[0] ?? 'bkash')
+  const [method, setMethod] = useState<PayMethod | null>(methods.length === 1 ? methods[0] : null)
   const [sender, setSender] = useState('')
   const [trx, setTrx] = useState('')
   const [busy, setBusy] = useState(false)
   const price = offer.options.find((o) => o.value === months)?.price ?? ''
-  const number = plan.payment[method]
+  const number = method ? plan.payment[method] : ''
+  const name = method ? PAY_NAME[method] : ''
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!method) return toast(t('কোন মাধ্যমে টাকা পাঠাবেন বাছাই করুন', 'Pick how you will pay'), 'error')
     setBusy(true)
     try {
       await api('/me/subscribe', { body: { kind: offer.kind, item: offer.item, months: Number(months), method, sender, trxId: trx } })
@@ -272,9 +275,20 @@ export function BuyModal({ open, onClose, plan, offer: given, onDone }: { open: 
               </button>
             ))}
           </div>
-          {methods.length > 1 && <Segmented label={t('মাধ্যম', 'Method')} value={method} onChange={setMethod} options={methods.map((m) => ({ value: m, label: m === 'bkash' ? 'bKash' : 'Nagad' }))} />}
-          <ol className="list-decimal space-y-1.5 rounded-lg bg-slate-50 py-3 pl-8 pr-3 text-sm dark:bg-slate-800/60">
-            <li>{t(`${method === 'bkash' ? 'bKash' : 'Nagad'} অ্যাপ থেকে নিচের নম্বরে `, `In the ${method === 'bkash' ? 'bKash' : 'Nagad'} app, send `)}<b>{price ? `৳${uiNum(price)}` : t('প্ল্যানের দাম', 'the plan price')}</b>{t(' "Send Money" করুন:', ' with "Send Money" to:')}
+          {/* tap a logo to see that service's number and steps */}
+          <div>
+            <p className="mb-2 text-sm font-medium">{t('কোন মাধ্যমে পাঠাবেন?', 'How will you pay?')}</p>
+            <div role="radiogroup" aria-label={t('পেমেন্টের মাধ্যম', 'Payment method')} className="grid grid-cols-3 gap-2">
+              {methods.map((m) => (
+                <button key={m} type="button" role="radio" aria-checked={method === m} onClick={() => setMethod(m)}
+                  className={cx('rounded-xl border-2 p-1.5 transition', method === m ? 'border-brand-500 ring-2 ring-brand-500/30' : 'border-transparent opacity-80 hover:opacity-100')}>
+                  <PayLogo method={m} className="h-10 w-full" />
+                </button>
+              ))}
+            </div>
+          </div>
+          {method && <><ol className="list-decimal space-y-1.5 rounded-lg bg-slate-50 py-3 pl-8 pr-3 text-sm dark:bg-slate-800/60">
+            <li>{t(`${name} অ্যাপ থেকে নিচের নম্বরে `, `In the ${name} app, send `)}<b>{price ? `৳${uiNum(price)}` : t('প্ল্যানের দাম', 'the plan price')}</b>{t(' "Send Money" করুন:', ' with "Send Money" to:')}
               <span className="ml-1 inline-flex items-center gap-1 font-mono font-semibold">{number}
                 <button type="button" title={t('কপি', 'Copy')} onClick={() => navigator.clipboard?.writeText(number).then(() => toast(t('নম্বর কপি হয়েছে', 'Number copied')))} className="text-slate-400 hover:text-slate-700"><Copy className="size-3.5" /></button></span></li>
             <li>{t('যে নম্বর থেকে পাঠিয়েছেন তার শেষ ৪ সংখ্যা আর পেমেন্টের পর পাওয়া ট্রানজেকশন আইডি (TrxID) নিচে দিন।', 'Enter the last 4 digits of the number you paid from and the transaction ID (TrxID) you get after paying.')}</li>
@@ -288,7 +302,7 @@ export function BuyModal({ open, onClose, plan, offer: given, onDone }: { open: 
           <div className="flex justify-end gap-2">
             <Button type="button" onClick={onClose}>{t('বাতিল', 'Cancel')}</Button>
             <Button type="submit" variant="primary" loading={busy}>{t('জমা দিন', 'Submit')}</Button>
-          </div>
+          </div></>}
         </form>
       )}
     </Modal>

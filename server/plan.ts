@@ -193,7 +193,7 @@ export function prices(): Record<string, string> {
   return Object.fromEntries(PLAN_MONTHS.map((m) => [String(m), getSetting(`price_${m}`) ?? '']))
 }
 export function paymentInfo() {
-  return { bkash: getSetting('pay_bkash') ?? '', nagad: getSetting('pay_nagad') ?? '', note: getSetting('pay_note') ?? '' }
+  return { bkash: getSetting('pay_bkash') ?? '', nagad: getSetting('pay_nagad') ?? '', upay: getSetting('pay_upay') ?? '', note: getSetting('pay_note') ?? '' }
 }
 
 /** Adds months without running past the end of a short month (31 Jan + 1 month = 28/29 Feb, not 3 Mar). */

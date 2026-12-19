@@ -353,7 +353,7 @@ admin.put('/settings', (req, res) => {
   if (b.packages !== undefined) savePackages(cleanPackages(b.packages))
   if (b.credit_packs !== undefined) setSetting('credit_packs', JSON.stringify(cleanPacks(b.credit_packs)))
   for (const m of PLAN_MONTHS) if (b[`price_${m}`] !== undefined) setSetting(`price_${m}`, asciiDigits(b[`price_${m}`]).replace(/[^0-9]/g, '').slice(0, 7))
-  for (const k of ['pay_bkash', 'pay_nagad', 'pay_note', 'site_url', 'mail_from'] as const)
+  for (const k of ['pay_bkash', 'pay_nagad', 'pay_upay', 'pay_note', 'site_url', 'mail_from'] as const)
     if (b[k] !== undefined) setSetting(k, String(b[k]).trim().slice(0, k === 'pay_note' ? 500 : 120))
   if (b.mail_user !== undefined) setSetting('mail_user', String(b.mail_user).trim().slice(0, 120))
   // the app password is stored encrypted and never sent back; '' leaves it as it is
@@ -374,7 +374,7 @@ admin.get('/plan-settings', (_req, res) => {
     free_ai_per_day: g('free_ai_per_day', '3'), free_images_per_day: g('free_images_per_day', '5'), free_papers: g('free_papers', '1'),
     ...Object.fromEntries(PLAN_MONTHS.map((m) => [`price_${m}`, g(`price_${m}`)])),
     packages: packages(), credit_packs: creditPacks(),
-    pay_bkash: g('pay_bkash'), pay_nagad: g('pay_nagad'), pay_note: g('pay_note'),
+    pay_bkash: g('pay_bkash'), pay_nagad: g('pay_nagad'), pay_upay: g('pay_upay'), pay_note: g('pay_note'),
     site_url: g('site_url'), mail_from: g('mail_from'), mail_user: g('mail_user'), mailPassSet: !!getSetting('mail_pass'), mailReady: mailReady(),
   })
 })

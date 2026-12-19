@@ -279,7 +279,7 @@ account.post('/me/subscribe', requireUser, (req, res) => {
   // a running package is extended, not swapped: buying another one would throw away paid time
   const run = activePackage(u.id)
   if (kind === 'package' && run && run.id !== item) return void res.status(409).json(bad(`আপনার "${run.name}" প্যাকেজ এখনো চলছে — মেয়াদ শেষ হলে অন্য প্যাকেজ নিন, বা এটির মেয়াদ বাড়ান`, 'package_running'))
-  if (!['bkash', 'nagad'].includes(method)) return void res.status(400).json(bad('পেমেন্টের মাধ্যম বাছাই করুন'))
+  if (!['bkash', 'nagad', 'upay'].includes(method) || !(paymentInfo() as Record<string, string>)[method]) return void res.status(400).json(bad('পেমেন্টের মাধ্যম বাছাই করুন'))
   if (!sender) return void res.status(400).json(bad('যে নম্বর থেকে টাকা পাঠিয়েছেন তার শেষ ৪ সংখ্যা দিন'))
   if (!/^[A-Z0-9]{6,30}$/.test(trx)) return void res.status(400).json(bad('ট্রানজেকশন আইডি (TrxID) সঠিকভাবে দিন'))
   if (db.prepare("SELECT 1 FROM subscriptions WHERE user_id = ? AND status = 'pending'").get(u.id)) return void res.status(409).json(bad('আগের অনুরোধটি এখনো যাচাই হচ্ছে — অনুমোদনের পর নতুন অনুরোধ দিন', 'pending'))

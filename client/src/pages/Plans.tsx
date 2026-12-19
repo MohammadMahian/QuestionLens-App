@@ -50,7 +50,7 @@ export function PlansPage() {
     <div className="mx-auto max-w-4xl space-y-6">
       <div>
         <h1 className="text-2xl font-bold">{t('সাবস্ক্রিপশন', 'Subscription')}</h1>
-        <p className="mt-1 text-slate-600 dark:text-slate-400">{t('ফ্রি-তে শুরু করুন; বেশি দরকার হলে আনলিমিটেড নিন — bKash/Nagad দিয়ে পেমেন্ট।', 'Start free; go unlimited when you need more — pay with bKash/Nagad.')}</p>
+        <p className="mt-1 text-slate-600 dark:text-slate-400">{t('ফ্রি-তে শুরু করুন; বেশি দরকার হলে আনলিমিটেড নিন — bKash/Nagad/Upay দিয়ে পেমেন্ট।', 'Start free; go unlimited when you need more — pay with bKash, Nagad or Upay.')}</p>
       </div>
 
       <div className="grid gap-4 md:grid-cols-2">

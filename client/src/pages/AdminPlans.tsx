@@ -4,12 +4,13 @@ import { Check, X, Mail, Send, Plus, Trash2 } from 'lucide-react'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { api, errorText } from '../lib/api.ts'
 import { Badge, Button, Card, Field, Input, Modal, Segmented, Spinner, Switch, Textarea, toast, cx } from '../components/ui.tsx'
+import { PAY_NAME, type PayMethod } from '../components/PayLogo.tsx'
 import { fmtDate } from '../lib/util.ts'
 
 interface Sub { id: number; user_id: number; kind: string; item_name: string; credits: number; months: number; amount: string; method: string; sender: string; trx_id: string; status: string; note: string; created_at: number; decided_at: number | null; user_name: string; username: string; user_phone: string; plan_kind: string; plan_until: number | null }
 interface Settings {
   signupOpen: boolean; free_ai_per_day: string; free_images_per_day: string; free_papers: string
-  price_1: string; price_6: string; price_12: string; pay_bkash: string; pay_nagad: string; pay_note: string
+  price_1: string; price_6: string; price_12: string; pay_bkash: string; pay_nagad: string; pay_upay: string; pay_note: string
   site_url: string; mail_from: string; mail_user: string; mailPassSet: boolean; mailReady: boolean
   packages: Pkg[]; credit_packs: Pack[]
 }
@@ -41,7 +42,7 @@ function Requests() {
   const load = useCallback(() => api<Sub[]>('/admin/subscriptions').then(setList, (e) => toast(errorText(e, lang), 'error')), [lang])
   useEffect(() => { load() }, [load])
   const shown = (list ?? []).filter((s) => only === 'all' || s.status === 'pending')
-  const method = (m: string) => (m === 'bkash' ? 'bKash' : 'Nagad')
+  const method = (m: string) => PAY_NAME[m as PayMethod] ?? m
   const what = (s: Sub) => s.kind === 'credits' ? t(`${uiNum(s.credits)} ক্রেডিট`, `${s.credits} credits`)
     : `${s.kind === 'package' ? t(`প্যাকেজ ${s.item_name}`, `Package ${s.item_name}`) : t('আনলিমিটেড', 'Unlimited')} · ${t(`${uiNum(s.months)} মাস`, `${s.months} month(s)`)}`
 
@@ -143,12 +144,13 @@ function SettingsForm() {
               <Field key={m} label={t(`${uiNum(m)} মাস (৳)`, `${m} mo (৳)`)}>{(id) => <Input id={id} inputMode="numeric" value={s[`price_${m}`]} onChange={set(`price_${m}`)} placeholder={t('খালি', 'empty')} />}</Field>
             ))}
           </div>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-3">
             <Field label={t('bKash নম্বর', 'bKash number')} hint={t('খালি রাখলে bKash দেখাবে না', 'Empty = not offered')}>{(id) => <Input id={id} type="tel" value={s.pay_bkash} onChange={set('pay_bkash')} placeholder="01XXXXXXXXX" />}</Field>
             <Field label={t('Nagad নম্বর', 'Nagad number')} hint={t('খালি রাখলে Nagad দেখাবে না', 'Empty = not offered')}>{(id) => <Input id={id} type="tel" value={s.pay_nagad} onChange={set('pay_nagad')} placeholder="01XXXXXXXXX" />}</Field>
+            <Field label={t('Upay নম্বর', 'Upay number')} hint={t('খালি রাখলে Upay দেখাবে না', 'Empty = not offered')}>{(id) => <Input id={id} type="tel" value={s.pay_upay} onChange={set('pay_upay')} placeholder="01XXXXXXXXX" />}</Field>
           </div>
           <Field label={t('শিক্ষকদের জন্য নির্দেশনা (ঐচ্ছিক)', 'Note for teachers (optional)')}>{(id) => <Textarea id={id} rows={2} value={s.pay_note} onChange={set('pay_note')} placeholder={t('যেমন: পার্সোনাল নম্বর, শুধু Send Money করুন', 'e.g. Personal number, use Send Money only')} />}</Field>
-          <Button variant="primary" loading={busy === 'pay'} onClick={() => save('pay', { price_1: s.price_1, price_6: s.price_6, price_12: s.price_12, pay_bkash: s.pay_bkash, pay_nagad: s.pay_nagad, pay_note: s.pay_note })}>{t('সংরক্ষণ', 'Save')}</Button>
+          <Button variant="primary" loading={busy === 'pay'} onClick={() => save('pay', { price_1: s.price_1, price_6: s.price_6, price_12: s.price_12, pay_bkash: s.pay_bkash, pay_nagad: s.pay_nagad, pay_upay: s.pay_upay, pay_note: s.pay_note })}>{t('সংরক্ষণ', 'Save')}</Button>
         </div>
       </Card>
 
