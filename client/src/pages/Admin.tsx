@@ -7,7 +7,7 @@ import { Q_TYPES, PROVIDER_CATEGORIES, type ProviderTier, type ProviderCategory,
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { useAuth, isMixedSubject } from '../store/auth.ts'
 import { api, errorText } from '../lib/api.ts'
-import { Badge, Button, Card, Confirm, Empty, Field, IconButton, Input, Modal, Segmented, Select, Spinner, Switch, Textarea, toast, cx, useMore, useAsk } from '../components/ui.tsx'
+import { Badge, Button, Card, Confirm, Empty, Field, IconButton, Input, PasswordInput, Modal, Segmented, Select, Spinner, Switch, Textarea, toast, cx, useMore, useAsk } from '../components/ui.tsx'
 import { MathText } from '../components/MathText.tsx'
 import { LangToggle, ThemeToggle } from '../components/Toggles.tsx'
 import { typeLabel } from '../lib/labels.ts'
@@ -673,7 +673,7 @@ function ProvidersTab() {
             <Field label={t('নাম', 'Name')}>{(id) => <Input id={id} value={form.name ?? ''} onChange={(e) => setForm({ ...form, name: e.target.value })} />}</Field>
             {form.kind === 'custom' && <Field label="Base URL" hint={t('যেমন: https://openrouter.ai/api/v1 বা http://localhost:11434/v1', 'e.g. https://openrouter.ai/api/v1 or http://localhost:11434/v1')}>{(id) => <Input id={id} value={form.baseUrl ?? ''} onChange={(e) => setForm({ ...form, baseUrl: e.target.value })} />}</Field>}
             <Field label="API key" hint={form.id ? t('নতুন key দিলে আগেরটা বদলাবে। খালি রাখলে আগেরটাই থাকবে।', 'A new key replaces the old one. Leave empty to keep it.') : t('key সার্ভারে এনক্রিপ্ট করে রাখা হয়, শিক্ষকরা দেখতে পান না।', 'The key is stored encrypted on the server; teachers never see it.')}>
-              {(id) => <Input id={id} type="password" autoComplete="new-password" value={form.apiKey ?? ''} placeholder={form.hasKey ? '••••••••' : ''} onChange={(e) => setForm({ ...form, apiKey: e.target.value })} />}</Field>
+              {(id) => <PasswordInput id={id} autoComplete="new-password" value={form.apiKey ?? ''} placeholder={form.hasKey ? '••••••••' : ''} onChange={(e) => setForm({ ...form, apiKey: e.target.value })} />}</Field>
             <Field label={t('মডেল', 'Model')}>{(id) => (
               <div className="flex gap-2">
                 <Input id={id} list="model-list" value={form.model ?? ''} onChange={(e) => setForm({ ...form, model: e.target.value })} />

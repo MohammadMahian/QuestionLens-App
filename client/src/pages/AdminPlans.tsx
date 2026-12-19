@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Check, X, Mail, Send, Plus, Trash2 } from 'lucide-react'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { api, errorText } from '../lib/api.ts'
-import { Badge, Button, Card, Field, Input, Modal, Segmented, Spinner, Switch, Textarea, toast, cx } from '../components/ui.tsx'
+import { Badge, Button, Card, Field, Input, PasswordInput, Modal, Segmented, Spinner, Switch, Textarea, toast, cx } from '../components/ui.tsx'
 import { PAY_NAME, type PayMethod } from '../components/PayLogo.tsx'
 import { fmtDate } from '../lib/util.ts'
 
@@ -170,7 +170,7 @@ function SettingsForm() {
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label={t('Gmail ঠিকানা', 'Gmail address')}>{(id) => <Input id={id} type="email" value={s.mail_user} onChange={set('mail_user')} placeholder="name@gmail.com" autoComplete="off" />}</Field>
             <Field label="App Password" hint={s.mailPassSet ? t('দেওয়া আছে — বদলাতে চাইলে নতুনটি লিখুন', 'Set — type a new one to change it') : undefined}>
-              {(id) => <Input id={id} type="password" value={pass} onChange={(e) => setPass(e.target.value)} autoComplete="new-password" placeholder={s.mailPassSet ? '••••••••••••••••' : ''} />}</Field>
+              {(id) => <PasswordInput id={id} value={pass} onChange={(e) => setPass(e.target.value)} autoComplete="new-password" placeholder={s.mailPassSet ? '••••••••••••••••' : ''} />}</Field>
             <Field label={t('প্রেরকের নাম', 'Sender name')}>{(id) => <Input id={id} value={s.mail_from} onChange={set('mail_from')} placeholder="QuestionLens" />}</Field>
             <Field label={t('ওয়েবসাইটের ঠিকানা', 'Website address')} hint={t('রিসেট লিংক এই ঠিকানায় যাবে; খালি = যে ঠিকানা থেকে অনুরোধ এসেছে', 'Reset links point here; empty = the address the request came to')}>
               {(id) => <Input id={id} type="url" value={s.site_url} onChange={set('site_url')} placeholder="https://example.com" />}</Field>

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { ScanLine, ShieldCheck, Languages, ArrowLeft, MailCheck } from 'lucide-react'
 import { useAuth } from '../store/auth.ts'
 import { useT, useUi, uiNum } from '../store/ui.ts'
-import { Button, Field, Input } from '../components/ui.tsx'
+import { Button, Field, Input, PasswordInput } from '../components/ui.tsx'
 import { api, errorText } from '../lib/api.ts'
 
 type Mode = 'login' | 'signup' | 'forgot' | 'reset'
@@ -102,10 +102,10 @@ export function LoginPage({ setup, admin = false }: { setup: boolean; admin?: bo
           {mode === 'forgot' && !done && <Field label={t('ইমেইল', 'Email')}>{(id) => <Input id={id} type="email" value={f.email} onChange={set('email')} autoComplete="email" required autoFocus />}</Field>}
           {mode !== 'forgot' && (
             <Field label={mode === 'reset' ? t('নতুন পাসওয়ার্ড', 'New password') : t('পাসওয়ার্ড', 'Password')}>
-              {(id) => <Input id={id} type="password" value={f.password} onChange={set('password')} autoComplete={newPw ? 'new-password' : 'current-password'} required autoFocus={mode === 'reset'} />}
+              {(id) => <PasswordInput id={id} value={f.password} onChange={set('password')} autoComplete={newPw ? 'new-password' : 'current-password'} required autoFocus={mode === 'reset'} />}
             </Field>
           )}
-          {newPw && <Field label={t('পাসওয়ার্ড আবার', 'Repeat password')}>{(id) => <Input id={id} type="password" value={f.password2} onChange={set('password2')} autoComplete="new-password" required />}</Field>}
+          {newPw && <Field label={t('পাসওয়ার্ড আবার', 'Repeat password')}>{(id) => <PasswordInput id={id} value={f.password2} onChange={set('password2')} autoComplete="new-password" required />}</Field>}
 
           {err && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-500/10 dark:text-red-300">{err}</p>}
           {!(mode === 'forgot' && done) && <Button type="submit" variant="primary" className="w-full" loading={busy}>{submitLabel}</Button>}

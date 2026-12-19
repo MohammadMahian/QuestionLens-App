@@ -3,7 +3,7 @@ import { MailCheck, MailWarning, LogOut } from 'lucide-react'
 import { useAuth } from '../store/auth.ts'
 import { useT, useUi } from '../store/ui.ts'
 import { api, errorText } from '../lib/api.ts'
-import { Button, Input, toast, cx } from './ui.tsx'
+import { Button, Input, PasswordInput, toast, cx } from './ui.tsx'
 import type { User } from '../../../shared/types.ts'
 
 /** Is the site able to send email? (asked once per page load) */
@@ -123,7 +123,7 @@ export function EmailGate() {
         </> : (
           <form onSubmit={changeEmail} className="mt-5 space-y-3">
             <Input type="email" aria-label={t('সঠিক ইমেইল', 'Correct email')} placeholder={t('সঠিক ইমেইল', 'Correct email')} value={email} onChange={(e) => setEmail(e.target.value)} required />
-            <Input type="password" aria-label={t('আপনার পাসওয়ার্ড', 'Your password')} placeholder={t('আপনার পাসওয়ার্ড', 'Your password')} autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+            <PasswordInput aria-label={t('আপনার পাসওয়ার্ড', 'Your password')} placeholder={t('আপনার পাসওয়ার্ড', 'Your password')} autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
             <div className="flex gap-2">
               <Button type="button" className="flex-1" onClick={() => setChange(false)}>{t('বাতিল', 'Cancel')}</Button>
               <Button type="submit" variant="primary" className="flex-1" disabled={busy || !email.trim() || !password}>{t('কোড পাঠান', 'Send code')}</Button>

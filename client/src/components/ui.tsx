@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
 import { createPortal } from 'react-dom'
-import { X, Loader2, CheckCircle2, AlertTriangle, Info } from 'lucide-react'
+import { X, Loader2, CheckCircle2, AlertTriangle, Info, Eye, EyeOff } from 'lucide-react'
 import { create } from 'zustand'
 import { useUi, uiNum } from '../store/ui.ts'
 
@@ -48,6 +48,22 @@ export function Field({ label, hint, children, className }: { label: string; hin
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input({ className, ...rest }, ref) {
   return <input ref={ref} {...rest} className={cx(inputCls, 'h-10', className)} />
+})
+
+/** A password box with an eye button to show or hide what was typed. */
+export const PasswordInput = forwardRef<HTMLInputElement, Omit<InputHTMLAttributes<HTMLInputElement>, 'type'>>(function PasswordInput({ className, ...rest }, ref) {
+  const [show, setShow] = useState(false)
+  const bn = useUi((s) => s.lang) === 'bn'
+  const label = show ? (bn ? 'পাসওয়ার্ড লুকান' : 'Hide password') : (bn ? 'পাসওয়ার্ড দেখান' : 'Show password')
+  return (
+    <div className="relative">
+      <input ref={ref} {...rest} type={show ? 'text' : 'password'} className={cx(inputCls, 'h-10 pr-11', className)} />
+      <button type="button" onClick={() => setShow(!show)} aria-label={label} title={label} aria-pressed={show}
+        className="absolute inset-y-0 right-0 grid w-10 place-items-center rounded-r-lg text-slate-500 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-500 dark:text-slate-400 dark:hover:text-white">
+        {show ? <EyeOff className="size-4.5" /> : <Eye className="size-4.5" />}
+      </button>
+    </div>
+  )
 })
 
 export function Textarea({ className, autoGrow = true, ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement> & { autoGrow?: boolean }) {

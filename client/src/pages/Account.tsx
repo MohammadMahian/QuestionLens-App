@@ -6,7 +6,7 @@ import { Avatar, squarePicture } from '../components/Avatar.tsx'
 import { PayLogo, PAY_METHODS, PAY_NAME, type PayMethod } from '../components/PayLogo.tsx'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { api, errorText } from '../lib/api.ts'
-import { Badge, Button, Card, Field, Input, Modal, Switch, toast, cx } from '../components/ui.tsx'
+import { Badge, Button, Card, Field, Input, PasswordInput, Modal, Switch, toast, cx } from '../components/ui.tsx'
 
 export interface PlanInfo {
   plan: 'free' | 'paid' | 'unlimited'; planKind: string; until: number | null
@@ -130,7 +130,7 @@ function ProfileCard() {
             <Field label={t('মোবাইল নম্বর', 'Mobile number')}>{(id) => <Input id={id} type="tel" value={f.phone} onChange={set('phone')} placeholder="01XXXXXXXXX" required={user.role !== 'admin'} />}</Field>
             <Field label={t('ইমেইল', 'Email')} hint={t('পাসওয়ার্ড ভুলে গেলে এই ইমেইলে লিংক যাবে', 'Password reset links go here')}>{(id) => <Input id={id} type="email" value={f.email} onChange={set('email')} required={user.role !== 'admin'} />}</Field>
           </div>
-          {emailChanged && <Field label={t('বর্তমান পাসওয়ার্ড', 'Current password')} hint={t('ইমেইল বদলাতে পাসওয়ার্ড লাগবে', 'Needed to change the email')}>{(id) => <Input id={id} type="password" value={f.password} onChange={set('password')} autoComplete="current-password" required />}</Field>}
+          {emailChanged && <Field label={t('বর্তমান পাসওয়ার্ড', 'Current password')} hint={t('ইমেইল বদলাতে পাসওয়ার্ড লাগবে', 'Needed to change the email')}>{(id) => <PasswordInput id={id} value={f.password} onChange={set('password')} autoComplete="current-password" required />}</Field>}
           <Field label={t('প্রতিষ্ঠানের নাম', 'Institution name')} hint={t('প্রশ্নপত্রের শিরোনামে বসবে', 'Used in the paper header')}>{(id) => <Input id={id} value={f.institution} onChange={set('institution')} />}</Field>
           <div className="flex gap-2">
             <Button type="submit" variant="primary" loading={busy} icon={<Check className="size-4" />}>{t('সংরক্ষণ', 'Save')}</Button>
@@ -358,10 +358,10 @@ function PasswordCard() {
   return (
     <Card title={<span className="flex items-center gap-2"><KeyRound className="size-4.5 text-slate-400" />{t('পাসওয়ার্ড বদলান', 'Change password')}</span>}>
       <form onSubmit={change} className="space-y-3 p-5">
-        <Field label={t('বর্তমান পাসওয়ার্ড', 'Current password')}>{(id) => <Input id={id} type="password" autoComplete="current-password" value={cur} onChange={(e) => setCur(e.target.value)} required />}</Field>
+        <Field label={t('বর্তমান পাসওয়ার্ড', 'Current password')}>{(id) => <PasswordInput id={id} autoComplete="current-password" value={cur} onChange={(e) => setCur(e.target.value)} required />}</Field>
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label={t('নতুন পাসওয়ার্ড', 'New password')}>{(id) => <Input id={id} type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} required />}</Field>
-          <Field label={t('নতুন পাসওয়ার্ড আবার', 'Repeat new password')}>{(id) => <Input id={id} type="password" autoComplete="new-password" value={next2} onChange={(e) => setNext2(e.target.value)} required />}</Field>
+          <Field label={t('নতুন পাসওয়ার্ড', 'New password')}>{(id) => <PasswordInput id={id} autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} required />}</Field>
+          <Field label={t('নতুন পাসওয়ার্ড আবার', 'Repeat new password')}>{(id) => <PasswordInput id={id} autoComplete="new-password" value={next2} onChange={(e) => setNext2(e.target.value)} required />}</Field>
         </div>
         <Button type="submit" variant="primary" loading={busy}>{t('বদলান', 'Change')}</Button>
       </form>
@@ -413,7 +413,7 @@ function DeleteCard() {
       <Modal open={open} onClose={() => setOpen(false)} title={t('অ্যাকাউন্ট মুছবেন?', 'Delete your account?')}>
         <form onSubmit={del} className="space-y-4">
           <p className="text-sm text-slate-600 dark:text-slate-300">{t('এটি আর ফেরানো যাবে না। আপনার সংরক্ষিত প্রশ্নপত্র ও তথ্য মুছে যাবে; প্রশ্নগুলো প্রশ্নব্যাংকে শেয়ার হিসেবে থেকে যাবে। নিশ্চিত করতে পাসওয়ার্ড দিন।', 'This cannot be undone. Your saved papers and details are deleted; your questions stay shared in the bank. Enter your password to confirm.')}</p>
-          <Field label={t('পাসওয়ার্ড', 'Password')}>{(id) => <Input id={id} type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} required autoFocus />}</Field>
+          <Field label={t('পাসওয়ার্ড', 'Password')}>{(id) => <PasswordInput id={id} autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} required autoFocus />}</Field>
           <div className="flex justify-end gap-2">
             <Button type="button" onClick={() => setOpen(false)}>{t('বাতিল', 'Cancel')}</Button>
             <Button type="submit" variant="danger" loading={busy}>{t('চিরতরে মুছুন', 'Delete for good')}</Button>
