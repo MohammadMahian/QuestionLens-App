@@ -1,7 +1,7 @@
 // Slides (.pptx, editable text) and assignments (.docx) made by the AI from a topic.
 // Both follow the chosen theme and each part's layout, like the on-screen preview.
 import type { AiDoc, DocSection, SlideAnim, SlideImage } from '../../../shared/types.ts'
-import { type Box, type DocTheme, hex, imageBox, slideFrame, statParts, bodyPt, stepCards, statGrid, titleColors, titleFrame, SLIDE_W, SLIDE_H } from './docThemes.ts'
+import { type Box, type DocTheme, hex, imageBox, slideFrame, statParts, bodyPt, stepCards, statGrid, titleColors, titleFrame, SLIDE_W, SLIDE_H, FOOTER_TEXT, SLIDE_NUM } from './docThemes.ts'
 import { richRuns, plainText, type RichStyle } from './rich.ts'
 
 // Unicode Bangla font that ships with Windows; PowerPoint and Word fall back on other systems
@@ -91,8 +91,8 @@ export async function slidesPptx(d: AiDoc, info: DocInfo, th: DocTheme, withAnim
   }
   p.defineSlideMaster({
     title: 'BODY', background: { color: BG },
-    objects: [{ text: { text: [info.institution, info.subject].filter(Boolean).join(' · '), options: { ...F, x: 0.6, y: 7.0, w: 7, h: 0.35, fontSize: 11, color: INK, transparency: 40 } } }],
-    slideNumber: { x: 12.3, y: 7.0, w: 0.6, h: 0.35, ...F, fontSize: 11, color: INK },
+    objects: [{ text: { text: [info.institution, info.subject].filter(Boolean).join(' · '), options: { ...F, ...FOOTER_TEXT, fontSize: 11, color: INK, transparency: 40 } } }],
+    slideNumber: { ...SLIDE_NUM, ...F, fontSize: 11, color: INK },
   })
 
   // title slide: the title on the theme's title colour, the picture (if any) filling the right side

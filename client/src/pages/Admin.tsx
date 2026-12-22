@@ -291,7 +291,7 @@ function dayLabel(day: string, lang: 'bn' | 'en') {
   return lang === 'bn' ? `${uiNum(d)} ${['জানু.', 'ফেব্রু.', 'মার্চ', 'এপ্রি.', 'মে', 'জুন', 'জুলা.', 'আগ.', 'সেপ্টে.', 'অক্টো.', 'নভে.', 'ডিসে.'][m]}` : `${d} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m]}`
 }
 
-interface Stats { users: number; activeUsers: number; questions: number; sharedQuestions: number; papers: number; aiToday: number; aiFailedToday: number; bySubject: { subject: string; n: number }[]; byType: { type: string; n: number }[]; aiByDay: { day: string; ok: number; failed: number }[]; defaultAiLimit: number; newFeedback: number; autoOff: { name: string; model: string; reason: string | null }[]; stuck: { name: string; model: string; since: number; error: string | null }[]; enabledProviders: number; pendingSubs: number; limitRequests: number }
+interface Stats { users: number; activeUsers: number; questions: number; sharedQuestions: number; papers: number; aiToday: number; aiFailedToday: number; aiStoppedToday: number; bySubject: { subject: string; n: number }[]; byType: { type: string; n: number }[]; aiByDay: { day: string; ok: number; failed: number }[]; defaultAiLimit: number; newFeedback: number; autoOff: { name: string; model: string; reason: string | null }[]; stuck: { name: string; model: string; since: number; error: string | null }[]; enabledProviders: number; pendingSubs: number; limitRequests: number }
 
 function Dashboard() {
   const t = useT()
@@ -316,7 +316,11 @@ function Dashboard() {
         {tile(t('ব্যবহারকারী', 'Users'), s.users, t(`${uiNum(s.activeUsers)} জন সক্রিয়`, `${s.activeUsers} active`))}
         {tile(t('প্রশ্ন', 'Questions'), s.questions, t(`${uiNum(s.sharedQuestions)}টি শেয়ার করা`, `${s.sharedQuestions} shared`))}
         {tile(t('প্রশ্নপত্র', 'Papers'), s.papers)}
-        {tile(t('আজ AI ব্যবহার', 'AI calls today'), s.aiToday, s.aiFailedToday ? t(`${uiNum(s.aiFailedToday)}টি ব্যর্থ`, `${s.aiFailedToday} failed`) : undefined)}
+        {tile(t('আজ AI ব্যবহার', 'AI calls today'), s.aiToday, [
+          s.aiFailedToday ? t(`${uiNum(s.aiFailedToday)}টি ব্যর্থ`, `${s.aiFailedToday} failed`) : '',
+          // refused (limit, email, too busy) or stopped by the teacher: not counted as uses
+          s.aiStoppedToday ? t(`${uiNum(s.aiStoppedToday)}টি ফেরত/থামানো`, `${s.aiStoppedToday} refused/stopped`) : '',
+        ].filter(Boolean).join(' · ') || undefined)}
       </div>
       <div className="grid gap-4 xl:grid-cols-2 [&>*]:min-w-0">
         <Card title={t('শেষ ১৪ দিনের AI ব্যবহার', 'AI calls, last 14 days')}>
@@ -637,6 +641,7 @@ function ProvidersTab() {
                       <div className="min-w-0 flex-1 basis-48">
                         <p className="flex flex-wrap items-center gap-1.5 font-medium">{p.name}{p.isDefault && <Badge color="brand"><Star className="size-3" />{t('ডিফল্ট', 'Default')}</Badge>}<Badge color={p.tier === 'paid' ? 'amber' : 'green'}>{p.tier === 'paid' ? t('পেইড', 'Paid') : t('ফ্রি', 'Free')}</Badge>{p.vision && <Badge>{t('ছবি পড়ে', 'Reads images')}</Badge>}{!p.hasKey && <Badge color="amber">{t('key নেই', 'No key')}</Badge>}{p.autoOffAt && <Badge color="red">{t('অটো বন্ধ', 'Auto-off')}: {p.autoOffReason}</Badge>}</p>
                         <p className="break-all text-sm text-slate-500">{KIND_LABEL[p.kind]} · <code className="text-xs">{p.model}</code>{p.baseUrl && <> · <span className="text-xs">{p.baseUrl}</span></>}</p>
+                        <p className="text-xs text-slate-500">{t(`একসাথে ${uiNum(p.maxParallel)}টি কল · মিনিটে ${p.rpm ? uiNum(p.rpm) + 'টি' : 'সীমা নেই'}`, `${p.maxParallel} at once · ${p.rpm ? p.rpm + ' per minute' : 'no per-minute limit'}`)}</p>
                       </div>
                       {/* actions: own row on phones */}
                       <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto">
@@ -687,6 +692,11 @@ function ProvidersTab() {
               <Field label={t('কাজের ধরন', 'Task')}>{(id) => <Select id={id} value={form.category ?? 'text'} onChange={(e) => setForm({ ...form, category: e.target.value as ProviderCategory })}>{PROVIDER_CATEGORIES.map((c) => <option key={c} value={c}>{L(CAT_LABEL[c])}</option>)}</Select>}</Field>
             </div>
             <p className="-mt-1 text-xs text-slate-500">{t('শুধু অ্যাডমিন প্যানেলে সাজিয়ে রাখার জন্য। শিক্ষকদের ব্যবহারের সীমা বদলায় না।', 'Only for organising the admin panel. Teacher limits do not change.')}</p>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={t('একসাথে কতটি কল', 'Calls at once')} hint={t('১–১০০। বেশি হলে শিক্ষকেরা লাইনে অপেক্ষা করবেন।', '1-100. More wait in line.')}>{(id) => <Input id={id} type="number" min={1} max={100} value={form.maxParallel ?? 4} onChange={(e) => setForm({ ...form, maxParallel: e.target.value === '' ? undefined : Number(e.target.value) })} />}</Field>
+              <Field label={t('মিনিটে কতটি কল', 'Calls per minute')} hint={t('০ = সীমা নেই।', '0 = no limit.')}>{(id) => <Input id={id} type="number" min={0} max={10000} value={form.rpm ?? 0} onChange={(e) => setForm({ ...form, rpm: e.target.value === '' ? undefined : Number(e.target.value) })} />}</Field>
+            </div>
+            <p className="-mt-1 text-xs text-slate-500">{t('ফ্রি key-এর আনুমানিক সীমা: Gemini ফ্রি মিনিটে ~১০, Groq ফ্রি ~৩০, OpenRouter ফ্রি ~২০। পেইড key-এ অনেক বেশি।', 'Rough free-key limits: free Gemini ~10/min, Groq free ~30/min, OpenRouter free ~20/min. Paid keys allow much more.')}</p>
             <Switch checked={form.vision !== false} onChange={(v) => setForm({ ...form, vision: v })} label={t('ছবি পড়তে পারে', 'Can read images')} description={t('ছবি বিশ্লেষণে লাগবে', 'Needed for photo analysis')} />
           </div>
         </Modal>
@@ -1064,7 +1074,12 @@ function UsageTab() {
   const [all] = useLoad<UsageRow[]>('/admin/usage')
   const [sub, setSub] = useState<'models' | 'log'>('models')
   const [failedOnly, setFailedOnly] = useState(false)
-  const rows = all && (failedOnly ? all.filter((r) => !r.ok) : all)
+  // ok: 1 done, 0 failed, 2 running now, 3 refused or stopped (not a use)
+  const rows = all && (failedOnly ? all.filter((r) => r.ok === 0 || r.ok === 3) : all)
+  const result = (r: UsageRow, wide?: boolean) => r.ok === 1 ? <Badge color="green">{t('সফল', 'OK')}</Badge>
+    : r.ok === 2 ? <Badge>{t('চলছে', 'Running')}</Badge>
+    : r.ok === 3 ? <Badge color="amber" className={wide ? 'max-w-56 truncate' : undefined}>{wide && r.error ? r.error : t('ফেরত/থামানো', 'Refused/stopped')}</Badge>
+    : <Badge color="red" className={wide ? 'max-w-56 truncate' : undefined}>{wide && r.error ? r.error : t('ব্যর্থ', 'Failed')}</Badge>
   const [logLimit, logMore] = useMore(rows?.length ?? 0, 40, String(failedOnly))
   const TASK: Record<string, [string, string]> = { extract: ['ছবি পড়া', 'Read image'], generate: ['প্রশ্ন তৈরি', 'Generate'], analyze: ['গাইড বিশ্লেষণ', 'Analyze'], improve: ['উন্নত করা', 'Improve'] }
   return (
@@ -1074,18 +1089,18 @@ function UsageTab() {
       { value: 'log', label: t('ব্যবহারের লগ', 'Usage log') },
     ]} />
     {sub === 'models' ? <ModelReport /> : (
-    <Card title={t('AI ব্যবহারের লগ (শেষ ৩০০টি)', 'AI usage log (last 300)')} actions={<Switch checked={failedOnly} onChange={setFailedOnly} label={t('শুধু ব্যর্থ', 'Failed only')} />}>
+    <Card title={t('AI ব্যবহারের লগ (শেষ ৩০০টি)', 'AI usage log (last 300)')} actions={<Switch checked={failedOnly} onChange={setFailedOnly} label={t('শুধু ব্যর্থ ও ফেরত', 'Failed and refused only')} />}>
       {!rows ? <div className="grid place-items-center py-10"><Spinner /></div> : rows.length === 0 ? <Empty icon={<Activity className="size-5" />} title={t('এখনো কোনো ব্যবহার নেই', 'No usage yet')} /> : (<>
         <ul className="divide-y divide-slate-100 dark:divide-slate-800 lg:hidden">
           {rows.slice(0, logLimit).map((r) => (
             <li key={r.id} className="px-4 py-2.5 text-sm">
               <div className="flex items-center gap-2">
                 <span className="min-w-0 flex-1 truncate font-medium">{(TASK[r.task] ?? [r.task, r.task])[lang === 'bn' ? 0 : 1]} · {r.user_name ?? '—'}</span>
-                {r.ok ? <Badge color="green">{t('সফল', 'OK')}</Badge> : <Badge color="red">{t('ব্যর্থ', 'Failed')}</Badge>}
+                {result(r)}
               </div>
               <p className="truncate text-xs text-slate-500">{r.provider_name ?? '—'}{r.model && <> · <code>{r.model}</code></>}</p>
               <p className="text-xs text-slate-500">{fmtDate(r.created_at, lang)}{r.tokens_in != null && <> · {t('টোকেন', 'Tokens')} {uiNum(r.tokens_in)} / {uiNum(r.tokens_out ?? 0)}</>}</p>
-              {!r.ok && r.error && <p className="mt-0.5 line-clamp-2 break-words text-xs text-red-600">{r.error}</p>}
+              {(r.ok === 0 || r.ok === 3) && r.error && <p className={cx('mt-0.5 line-clamp-2 break-words text-xs', r.ok === 3 ? 'text-amber-700' : 'text-red-600')}>{r.error}</p>}
             </li>
           ))}
         </ul>
@@ -1103,7 +1118,7 @@ function UsageTab() {
                   <td className="px-2 py-1.5">{(TASK[r.task] ?? [r.task, r.task])[lang === 'bn' ? 0 : 1]}</td>
                   <td className="px-2 py-1.5 text-slate-500">{r.provider_name ?? '—'}{r.model && <code className="ml-1 text-xs">{r.model}</code>}</td>
                   <td className="px-2 py-1.5 text-right tabular-nums text-slate-500">{r.tokens_in != null ? `${uiNum(r.tokens_in)} / ${uiNum(r.tokens_out ?? 0)}` : '—'}</td>
-                  <td className="px-2 py-1.5">{r.ok ? <Badge color="green">{t('সফল', 'OK')}</Badge> : <Badge color="red" className="max-w-56 truncate" >{r.error || t('ব্যর্থ', 'Failed')}</Badge>}</td>
+                  <td className="px-2 py-1.5">{result(r, true)}</td>
                 </tr>
               ))}
             </tbody>

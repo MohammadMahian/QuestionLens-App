@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { unzipSync, strFromU8 } from 'fflate'
 import type { AiDoc } from '../../../shared/types.ts'
 import { slidesPptx, assignmentDocx } from './docExport.ts'
-import { THEMES, themeOf, slideFrame, imageBox, statParts, statJoin, statGrid, stepCards, cq, pt, SLIDE_W, SLIDE_H } from './docThemes.ts'
+import { THEMES, themeOf, slideFrame, imageBox, statParts, statJoin, statGrid, stepCards, cq, pt, SLIDE_W, SLIDE_H, FOOTER_TOP, FOOTER_TEXT, SLIDE_NUM, type Box } from './docThemes.ts'
 
 const doc: AiDoc = {
   title: 'সালোকসংশ্লেষণ', subtitle: 'নবম শ্রেণি · জীববিজ্ঞান', other_text: '',
@@ -97,10 +97,42 @@ describe('slides with pictures', () => {
 })
 
 describe('slide geometry', () => {
+  const overlap = (a: Box, b: Box) => a.x < b.x + b.w - 1e-9 && b.x < a.x + a.w - 1e-9 && a.y < b.y + b.h - 1e-9 && b.y < a.y + a.h - 1e-9
+  it('never puts the picture or its credit over the footer or the slide number', () => {
+    for (const th of THEMES) {
+      const panel = slideFrame(th, true).image!
+      const boxes: Box[] = [panel, { x: panel.x, y: panel.y + panel.h - 0.34, w: panel.w, h: 0.34 }] // picture, credit band
+      for (const r of [[800, 1000], [1600, 800], [1000, 740]]) {
+        const c = imageBox(panel, { w: r[0], h: r[1] })
+        boxes.push(c.box)
+        if (c.mode === 'card') boxes.push({ x: panel.x + 0.3, y: c.box.y + c.box.h + 0.08, w: panel.w - 0.6, h: 0.4 }) // credit line under the card
+      }
+      for (const b of boxes) for (const f of [FOOTER_TEXT, SLIDE_NUM]) expect(overlap(b, f), `${th.id} ${JSON.stringify(b)}`).toBe(false)
+    }
+    expect(FOOTER_TEXT.y).toBeGreaterThanOrEqual(FOOTER_TOP)
+    expect(SLIDE_NUM.y + SLIDE_NUM.h).toBeLessThanOrEqual(SLIDE_H)
+  })
+  it('keeps every picture in the PowerPoint above the footer band', async () => {
+    const pic = (w: number, h: number) => ({ src: PNG, w, h, credit: 'Photo: Rahim, CC BY-SA 4.0' })
+    const d: AiDoc = { ...doc, sections: [{ ...doc.sections[0], image: pic(1280, 1600) }, { ...doc.sections[0], image: pic(1600, 800) }] }
+    const files = unzipSync(new Uint8Array(await (await slidesPptx(d, info, THEMES[0], false, 'bn', async (img) => img.src)).arrayBuffer()))
+    const EMU = 914400
+    for (const f of ['ppt/slides/slide2.xml', 'ppt/slides/slide3.xml']) {
+      const xml = strFromU8(files[f])
+      // the picture, its card, credit band and line all end above the footer band; the slide number itself stays clear
+      const shapes = [...xml.matchAll(/<a:off x="(\d+)" y="(\d+)"\/><a:ext cx="(\d+)" cy="(\d+)"\/>/g)].map((m) => ({ x: +m[1] / EMU, y: +m[2] / EMU, w: +m[3] / EMU, h: +m[4] / EMU }))
+      const isNum = (s: Box) => Math.abs(s.x - SLIDE_NUM.x) < 1e-3 && Math.abs(s.y - SLIDE_NUM.y) < 1e-3
+      expect(shapes.some(isNum)).toBe(true)
+      const inPanel = shapes.filter((s) => s.x >= SLIDE_W * 0.6 - 1e-3 && !isNum(s))
+      expect(inPanel.length).toBeGreaterThan(0)
+      for (const s of inPanel) expect(s.y + s.h, f).toBeLessThanOrEqual(FOOTER_TOP + 1e-3)
+      for (const s of shapes.filter((x) => !isNum(x))) expect(overlap(s, SLIDE_NUM), f).toBe(false)
+    }
+  })
   it('makes room for a picture on the right', () => {
     const a = slideFrame(themeOf('classic'), false), b = slideFrame(themeOf('classic'), true)
     expect(a.image).toBeNull()
-    expect(b.image).toMatchObject({ x: SLIDE_W * 0.6, y: 0, h: SLIDE_H })
+    expect(b.image).toMatchObject({ x: SLIDE_W * 0.6, y: 0, h: FOOTER_TOP })
     expect(b.body.x + b.body.w).toBeLessThan(b.image!.x)
     expect(a.body.w).toBeGreaterThan(b.body.w)
   })

@@ -9,6 +9,7 @@ import {
 import { canSavePaper, activePackage, limitsFor, bn, rewardSharedRuns } from '../plan.ts'
 import { noteQuality } from '../ai/health.ts'
 import { stemHash } from './ai.ts'
+import { bankRows, filtersOf, pageOf, type QRow } from '../bankQuery.ts'
 import type { Question, TaxonomyItem } from '../../shared/types.ts'
 
 export const core = Router()
@@ -103,18 +104,17 @@ core.get('/taxonomy', requireUser, (_req, res) => {
 })
 
 // ---------- question bank ----------
-interface QRow { id: string; owner_id: number; shared: number; data: string; owner_name: string }
 const rowToQ = (r: QRow) => ({ ...(JSON.parse(r.data) as Question), ownerId: r.owner_id, ownerName: r.owner_name, shared: !!r.shared })
 
 core.get('/questions', requireUser, (req, res) => {
   // bank: the teacher's own questions (not the shared ones they removed) plus every question other teachers shared
   const s = String(req.query.scope ?? '')
   const scope = s === 'shared' || s === 'mine' || s === 'bank' ? s : s === 'all' && req.user!.role === 'admin' ? 'all' : 'bank'
-  const where = scope === 'mine' ? '(q.owner_id = :me AND q.hidden = 0)' : scope === 'shared' ? '(q.shared = 1 AND q.owner_id != :me)'
-    : scope === 'bank' ? '((q.owner_id = :me AND q.hidden = 0) OR (q.shared = 1 AND q.owner_id != :me))' : '1'
-  const sql = `SELECT q.*, u.name owner_name FROM questions q JOIN users u ON u.id = q.owner_id WHERE ${where} ORDER BY q.updated_at DESC`
-  const rows = (scope === 'all' ? db.prepare(sql).all() : db.prepare(sql).all({ me: req.user!.id })) as unknown as QRow[]
-  res.json(rows.map(rowToQ))
+  // the bank page asks a page at a time (limit/offset) with its filters and search done here; without
+  // limit/offset the answer is the whole list as before (the auto paper picker and the admin page use that)
+  const page = pageOf(req.query)
+  const { rows, total } = bankRows(db, scope, req.user!.id, filtersOf(req.query), page)
+  res.json(page ? { items: rows.map(rowToQ), total } : rows.map(rowToQ))
 })
 
 const TYPES = new Set(['mcq', 'cq', 'short', 'broad', 'fill', 'tf'])

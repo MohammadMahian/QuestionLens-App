@@ -127,7 +127,7 @@ export const bn = (n: number) => String(n).replace(/[0-9]/g, (x) => '০১২�
 /** AI jobs and pages used today. A job is one teacher action, even when it takes several AI calls. */
 export function usedToday(userId: number) {
   const since = startOfDay()
-  const row = db.prepare(`SELECT COUNT(DISTINCT COALESCE(job, 'r' || id)) jobs, COALESCE(SUM(images), 0) images
+  const row = db.prepare(`SELECT COUNT(DISTINCT COALESCE(NULLIF(run, ''), NULLIF(job, ''), 'r' || id)) jobs, COALESCE(SUM(images), 0) images
     FROM ai_usage WHERE user_id = ? AND ok IN (1, 2) AND created_at >= ?`).get(userId, since) as { jobs: number; images: number }
   return { ai: row.jobs, images: row.images }
 }
@@ -196,11 +196,6 @@ export function reserveAi(user: User, task: string, job: string, pages: number, 
   }
 }
 
-/** AI calls in the last hour, failed ones included: a cap on cost, whatever the plan. */
-export function callsLastHour(userId: number) {
-  return (db.prepare('SELECT COUNT(*) n FROM ai_usage WHERE user_id = ? AND created_at >= ?').get(userId, Date.now() - 3600_000) as { n: number }).n
-}
-
 /** Free accounts keep a limited number of saved papers. Saving an existing paper is always allowed. */
 export function canSavePaper(user: User, paperId: string): boolean {
   if (user.plan !== 'free') return true
@@ -258,7 +253,7 @@ export function rewardSharedRuns(userId: number): number {
   if (!u || u.role === 'admin') return 0
   db.prepare(`INSERT OR IGNORE INTO share_rewards(user_id, run_id, created_at)
     SELECT DISTINCT q.owner_id, a.run, ? FROM questions q
-    JOIN ai_usage a ON a.run = json_extract(q.data, '$.aiRun') AND a.user_id = q.owner_id AND a.ok = 1 AND a.task IN ('generate', 'analyze', 'extract')
+    JOIN ai_usage a ON a.run = json_extract(q.data, '$.aiRun') AND a.user_id = q.owner_id AND a.ok = 1 AND a.task IN ('generate', 'analyze')
     WHERE q.owner_id = ? AND q.shared = 1 AND json_extract(q.data, '$.aiRun') IS NOT NULL`).run(Date.now(), userId)
   const due = Math.floor(shareRuns(userId) / SHARE_RUNS_PER_CREDIT) - u.share_credited
   if (due <= 0) return 0

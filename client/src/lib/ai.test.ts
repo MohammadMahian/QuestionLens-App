@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 vi.hoisted(() => { (globalThis as { location?: unknown }).location ??= { pathname: '/' } })
-import { cleanAiText, aiToQuestions, shouldResend, SEND_TIMES } from './ai.ts'
+import { cleanAiText, aiToQuestions, shouldResend, SEND_TIMES, withJob } from './ai.ts'
 import { ApiError } from './api.ts'
 
 describe('cleanAiText', () => {
@@ -75,5 +75,16 @@ describe('shouldResend', () => {
     expect(shouldResend(new ApiError(502, 'connection', 'all models failed'), 1, false)).toBe(false)
     expect(shouldResend(new ApiError(429, 'limit', 'x'), 1, false)).toBe(false)
     expect(shouldResend(new DOMException('stopped', 'AbortError'), 1, false)).toBe(false)
+  })
+})
+
+describe('withJob', () => {
+  it('gives a job without an id one, so a resend is the same use', () => {
+    const b = withJob({ task: 'slides' })
+    expect(b.job).toBeTruthy()
+    expect(withJob(b).job).toBe(b.job)
+  })
+  it('keeps the id the page gave (all parts of a paper share it)', () => {
+    expect(withJob({ task: 'generate', job: 'paper1' }).job).toBe('paper1')
   })
 })

@@ -69,6 +69,10 @@ export interface ProviderInfo {
   tier: ProviderTier
   /** what this model is best at, for grouping in the admin list */
   category: ProviderCategory
+  /** calls to this model at the same time (1-100); more wait in line */
+  maxParallel: number
+  /** calls to this model per minute (0 = no limit) */
+  rpm: number
 }
 export type ProviderTier = 'free' | 'paid'
 export const PROVIDER_CATEGORIES = ['text', 'thinking', 'vision', 'fast', 'other'] as const

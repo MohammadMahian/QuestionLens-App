@@ -81,6 +81,14 @@ describe('photo copy mode', () => {
     expect(text.startsWith('শিক্ষকের নির্দেশনা')).toBe(true)
     expect(P.copySystem()).toContain('হুবহু পড়ে')
   })
+
+  it('uses the printed answer, solves an MCQ that has none, and never changes the question', () => {
+    for (const s of [P.copyText(req({ photoMode: 'copy' }), '', false), P.copySystem()]) {
+      expect(s).toContain('পাতায় উত্তর')
+      expect(s).toContain('সাবধানে নিজে সমাধান করে')
+      expect(s).toContain('প্রশ্নের লেখা, অপশন, নম্বর/ক্রম ও marks কখনো বদলাবে না')
+    }
+  })
 })
 
 describe('web facts', () => {

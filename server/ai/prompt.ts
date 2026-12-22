@@ -175,7 +175,13 @@ export function buildSystem(task: AiTask, ctx: Ctx): string {
 }
 
 /** System text for photo mode "copy exactly": read the questions as they are, then the teacher's orders. */
-export const copySystem = () => [TASK_INTRO.extract, OUTPUT_RULES, TEACHER_FIRST].join('\n\n')
+export const copySystem = () => [TASK_INTRO.extract, COPY_ANSWERS, OUTPUT_RULES, TEACHER_FIRST].join('\n\n')
+
+// copy mode keeps the page as it is but still needs an answer key for every MCQ (overrides "answer only if printed" above)
+const COPY_ANSWERS = `উত্তর (হুবহু কপি মোডে; উপরের "উত্তর ছাপা থাকলেই শুধু answer দেবে" নিয়মের বদলে এটি মানবে):
+- পাতায় উত্তর ছাপা থাকলে সেই উত্তরটিই দেবে, নিজে বদলাবে না।
+- বহুনির্বাচনিতে পাতায় উত্তর না থাকলে প্রশ্নটি সাবধানে নিজে সমাধান করে সঠিক answer_index দেবে (উত্তরমালার জন্য); অন্য ধরনে answer ফাঁকা রাখবে।
+- উত্তর দিতে গিয়ে প্রশ্নের লেখা, অপশন, নম্বর/ক্রম ও marks কখনো বদলাবে না।`
 
 // The teacher's own instructions outrank every default above, but never the JSON shape.
 const TEACHER_FIRST = `শিক্ষকের নির্দেশনা (সবচেয়ে বেশি অগ্রাধিকার):
@@ -239,7 +245,7 @@ export function generateText(r: GenerateRequest): string {
 export function copyText(r: GenerateRequest, pageText: string, withImages: boolean): string {
   const lines = ['নিচের পাতাগুলোতে যত প্রশ্ন আছে সব হুবহু তুলে দাও — যেভাবে লেখা আছে ঠিক সেভাবে, একই ক্রমে। নতুন প্রশ্ন বানাবে না, কোনো প্রশ্ন বাদ দেবে না, শব্দ, সংখ্যা, নাম, অপশন ও অংশ বদলাবে না, অনুবাদ করবে না।',
     'প্রশ্নের নম্বর ও ক/খ/গ লেবেল লেখার ভেতরে দেবে না (ক্রম ঠিক রাখবে); প্রতিটি অংশের marks পাতায় যা লেখা তাই দেবে। সৃজনশীলে পাতায় যতগুলো অংশ আছে ঠিক ততগুলোই দেবে। চিত্র থাকলে figure এ SVG দিয়ে যতটা সম্ভব হুবহু আঁকবে।',
-    'উত্তর পাতায় ছাপা থাকলে সেটিই দেবে; না থাকলে বহুনির্বাচনিতে সঠিক answer_index নিজে যাচাই করে দেবে, অন্যগুলোতে answer ফাঁকা রাখবে। difficulty না জানলে ""।']
+    'পাতায় উত্তর ছাপা থাকলে সেটিই দেবে; না থাকলে বহুনির্বাচনিতে প্রশ্নটি সাবধানে নিজে সমাধান করে সঠিক answer_index দেবে, অন্যগুলোতে answer ফাঁকা রাখবে। উত্তর দিতে গিয়ে প্রশ্নের লেখা, অপশন, নম্বর/ক্রম ও marks কখনো বদলাবে না। difficulty না জানলে ""।']
   const notes = teacherNotes(r.notes ?? '')
   if (notes) lines.unshift(notes)
   if (r.subject || r.className) lines.push(`শ্রেণি: ${r.className || 'উল্লেখ নেই'}, বিষয়: ${r.subject || 'উল্লেখ নেই'}`)

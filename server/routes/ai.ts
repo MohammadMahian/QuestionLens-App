@@ -2,18 +2,19 @@
 import { Router } from 'express'
 import { db } from '../db.ts'
 import { createHash } from 'node:crypto'
-import { checkAiLimits, reserveAi, callsLastHour } from '../plan.ts'
+import { checkAiLimits, reserveAi } from '../plan.ts'
 import { mailReady } from '../mail.ts'
 import { decrypt, requireUser } from '../auth.ts'
 import { callAi, AiError, type AiImage } from '../ai/providers.ts'
 import { STYLE_BY_ID } from '../../shared/qstyles.ts'
 import { buildSystem, copySystem, generateText, analyzeText, copyText, improveText, docText, webFacts } from '../ai/prompt.ts'
 import { research, type GeminiKey, type ResearchInput, type WebSource } from '../ai/research.ts'
+import { gateFor, GateBusy, TeacherRuns, DoneJobs } from '../ai/gate.ts'
 import type { AiTask, DocRequest, GenerateRequest, ImproveAction, Question } from '../../shared/types.ts'
 
 export const ai = Router()
 
-interface PRow { id: number; name: string; kind: 'anthropic' | 'openai' | 'gemini' | 'custom'; base_url: string; api_key_enc: string; model: string; vision: number; enabled: number; is_default: number }
+interface PRow { id: number; name: string; kind: 'anthropic' | 'openai' | 'gemini' | 'custom'; base_url: string; api_key_enc: string; model: string; vision: number; enabled: number; is_default: number; max_parallel: number; rpm: number }
 
 // ---------- automatic model switching ----------
 // A model that just failed rests for a while; the next one in line takes the job.
@@ -25,6 +26,9 @@ const REST_MS: Record<string, number> = { rate_limit: 120_000, server: 60_000, c
 const ATTEMPT_MS = 150_000 // one model gets at most this long
 const TOTAL_MS = 480_000 // after this, stop switching and report
 const AGAIN_MS = 1500 // a short pause before the same model is asked again
+// the line in front of a busy model: a longer wait goes to the next model instead; with no other model, wait at most this long
+const WAIT_SEC = 30
+const WAIT_CAP_MS = 120_000
 
 /** Providers to try, in order: the chosen one (or the default) first, then every other enabled one. */
 function candidates(id: unknown, needVision: boolean): PRow[] {
@@ -40,11 +44,11 @@ function candidates(id: unknown, needVision: boolean): PRow[] {
 }
 
 /** The Gemini model that searches the web before writing: the first enabled one that is not resting. */
-function searchKey(): GeminiKey | null {
+function searchKey(): (GeminiKey & { row: PRow }) | null {
   const rows = db.prepare("SELECT * FROM providers WHERE enabled = 1 AND kind = 'gemini' ORDER BY is_default DESC, priority, id").all() as unknown as PRow[]
   const p = rows.find((r) => (resting.get(r.id) ?? 0) <= Date.now())
   if (!p) return null
-  try { return { apiKey: decrypt(p.api_key_enc), model: p.model } } catch { return null }
+  try { return { apiKey: decrypt(p.api_key_enc), model: p.model, row: p } } catch { return null }
 }
 
 function toImages(list: unknown): AiImage[] {
@@ -61,9 +65,22 @@ ai.get('/providers', requireUser, (_req, res) => {
   res.json(rows.map((r) => ({ id: r.id, name: r.name, kind: r.kind, model: r.model, vision: !!r.vision, isDefault: !!r.is_default })))
 })
 
-// AI runs going on now, per teacher (a paper runs a few parts at once, each may try two models)
-const runningFor = new Map<number, number>()
-const MAX_RUNNING = 10
+// AI runs going on now, per teacher: at most 3 runs and 10 calls. A full paper is one run: its parts share a job id
+// and run at the same time (4 parts, each may also start on a second model = up to 8 calls).
+const teacherRuns = new TeacherRuns(3, 10)
+// single-call jobs that just finished, so a resend after a broken line is not a second use
+const doneJobs = new DoneJobs()
+/** AI calls in the last hour, failed ones included, refused or stopped ones (ok = 3) not: a cap on cost. */
+const callsLastHour = (userId: number) =>
+  (db.prepare('SELECT COUNT(*) n FROM ai_usage WHERE user_id = ? AND created_at >= ? AND ok != 3').get(userId, Date.now() - 3600_000) as { n: number }).n
+/** Runs that end with these are written down as refused or stopped (ok = 3): never counted as a use, only for the admin. */
+const STOPPED = new Set(['limit', 'plan_limit', 'email', 'busy', 'gate_timeout'])
+/** A resend of a finished job is booked on the same use: no new use, no credits, no pages. */
+function sameUse(userId: number, task: string, job: string, run: string) {
+  const id = Number(db.prepare('INSERT INTO ai_usage(user_id, provider_id, task, ok, created_at, job, images, questions, run) VALUES(?, NULL, ?, 2, ?, ?, 0, 0, ?)')
+    .run(userId, task, Date.now(), job, run).lastInsertRowid)
+  return { id, cost: 0, run, release() { db.prepare('DELETE FROM ai_usage WHERE id = ? AND ok = 2').run(id) } }
+}
 const cut = (v: unknown, max: number) => String(v ?? '').slice(0, max)
 /** The same stem gives the same hash however its spaces were written. */
 export const stemHash = (stem: string) => createHash('sha256').update(stem.replace(/\s+/g, ' ').trim()).digest('hex')
@@ -89,7 +106,7 @@ ai.post('/run', requireUser, async (req, res) => {
   const user = req.user!
   let provider: PRow | undefined
   let booking: ReturnType<typeof reserveAi> | undefined
-  let counted = false
+  let endRun: (() => void) | null = null
   const controller = new AbortController()
   res.on('close', () => { if (!res.writableFinished) controller.abort() })
   // Progress is streamed as one JSON object per line (NDJSON), so the teacher sees every step:
@@ -103,6 +120,10 @@ ai.post('/run', requireUser, async (req, res) => {
     }
     res.write(JSON.stringify(ev) + '\n')
   }
+  // A blank line every 20 s while nothing else is said (waiting in a model's line, a slow model): a proxy in front
+  // closes a quiet line (nginx after 60 s), and the browser would send the job again at the back of the line.
+  // The browser skips blank lines.
+  const beat = setInterval(() => { if (streaming && !res.writableEnded && !res.destroyed) res.write('\n') }, 20_000)
   try {
     if (!['extract', 'generate', 'analyze', 'improve', 'slides', 'assignment', 'notes'].includes(task)) throw new AiError('bad_request', 'অজানা কাজ')
     if (task === 'improve' && !(req.body?.question && typeof req.body.question === 'object')) throw new AiError('bad_request', 'কোন প্রশ্ন ঠিক করতে হবে তা আসেনি')
@@ -118,16 +139,12 @@ ai.post('/run', requireUser, async (req, res) => {
     const sentText = task === 'analyze' ? String(req.body?.pageText ?? '') : task === 'extract' && !images.length ? String(req.body?.text ?? '') : ''
     const pages = Math.max(images.length, Math.min(50, Number(req.body?.pages) || 0), Math.min(50, Math.ceil(sentText.trim().length / 2500)))
     if (user.role !== 'admin') {
-      if ((runningFor.get(user.id) ?? 0) >= MAX_RUNNING) throw new AiError('limit', 'একসাথে অনেক বেশি AI কাজ চলছে। আগেরগুলো শেষ হতে দিন।')
       const hourCap = user.plan === 'free' ? 60 : 300
       if (callsLastHour(user.id) >= hourCap) throw new AiError('limit', 'এক ঘণ্টায় অনেক বেশি AI চেষ্টা হয়েছে। কিছুক্ষণ পরে আবার চেষ্টা করুন।')
     }
     // teachers confirm their email before using AI (only once the site can send email)
     if (user.role !== 'admin' && user.email && !user.emailVerified && mailReady())
       throw new AiError('email', 'AI ব্যবহারের আগে ইমেইল যাচাই করুন। অ্যাকাউন্ট পাতায় ইমেইলে আসা ৬ সংখ্যার কোড দিন।')
-    checkAiLimits(user, job, pages, Math.min(100, Number(req.body?.jobPages) || 0), task, questions)
-    booking = reserveAi(user, task, job, pages, questions)
-    runningFor.set(user.id, (runningFor.get(user.id) ?? 0) + 1); counted = true
     // Guide pages read offline in the browser (OCR). With this text any model can analyze, even one without vision.
     const pageText = task === 'analyze' ? String(req.body?.pageText ?? '').trim().slice(0, 20000) : ''
     const list = candidates(req.body?.providerId, images.length > 0 && !pageText)
@@ -160,14 +177,39 @@ ai.post('/run', requireUser, async (req, res) => {
       text = improveText(q, req.body.action as ImproveAction, cut(req.body?.note, 1000))
     }
 
-    const system = task === 'analyze' && asked?.photoMode === 'copy' ? copySystem() : buildSystem(task, ctx)
+    // one call books one use, in the same step as the limit check (no await in between).
+    // A resend of the very same single-call job that just finished (the line broke after the answer) is that same use.
+    const hash = task === 'generate' || task === 'analyze' ? '' : createHash('sha256').update(JSON.stringify(req.body ?? {})).digest('hex')
+    if (user.role !== 'admin' && !(endRun = teacherRuns.start(user.id, job)))
+      throw new AiError('limit', 'একসাথে অনেক বেশি AI কাজ চলছে। আগেরগুলো শেষ হতে দিন।')
+    const sameRun = hash ? doneJobs.take(user.id, job, hash) : undefined
+    if (sameRun) booking = sameUse(user.id, task, job, sameRun)
+    else {
+      checkAiLimits(user, job, pages, Math.min(100, Number(req.body?.jobPages) || 0), task, questions)
+      booking = reserveAi(user, task, job, pages, questions)
+    }
+
+    const copyMode = task === 'analyze' && asked?.photoMode === 'copy'
+    const system = copyMode ? copySystem() : buildSystem(task, ctx)
     // Web facts: one grounded Gemini search (at most ~25 s), else Wikipedia. Any failure just means writing without them.
     // It is not an extra AI use: nothing is booked or counted for it.
     let sources: WebSource[] = []
-    const key = look ? searchKey() : null
+    let key = look ? searchKey() : null
     if (look) {
       send({ t: 'status', bn: 'ইন্টারনেট থেকে তথ্য খুঁজছে…', en: 'Looking up facts on the internet…' })
-      const found = await research(key, look, { signal: controller.signal })
+      // the search uses the same key as the writing: it takes a place in that model's line too.
+      // When the line is long it is left out (Wikipedia instead), so it never holds up the writing.
+      let endSearch: (() => void) | undefined
+      if (key) {
+        const { row } = key
+        try {
+          endSearch = await gateFor(row.id, { maxParallel: row.max_parallel, rpm: row.rpm }).acquire(user.id, controller.signal, { maxWaitSec: 10, capMs: 15_000 })
+        } catch {
+          if (controller.signal.aborted) throw new AiError('aborted', 'থামানো হয়েছে')
+          key = null
+        }
+      }
+      const found = await research(key, look, { signal: controller.signal }).finally(() => endSearch?.())
       if (controller.signal.aborted) throw new AiError('aborted', 'থামানো হয়েছে')
       if (found) { text += '\n\n' + webFacts(found.notes); sources = found.sources }
       send(found
@@ -181,8 +223,22 @@ ai.post('/run', requireUser, async (req, res) => {
     // up to MAX_ATTEMPTS calls in all, so the teacher does not have to press anything.
     const options = list.map((p) => ({ id: p.id, model: p.model, resting: (resting.get(p.id) ?? 0) > Date.now() }))
     const tried: number[] = []
+    const lineOf = (j: number) => gateFor(list[j].id, { maxParallel: list[j].max_parallel, rpm: list[j].rpm }).expectedWait()
+    const shortestLine = (i: number, done: number[]) => {
+      const here = lineOf(i)
+      if (here <= WAIT_SEC) return i
+      let best = i, bestWait = here
+      for (let j = 0; j < list.length; j++) {
+        if (done.includes(j) || options[j].resting) continue
+        const w = lineOf(j)
+        if (w < bestWait) { best = j; bestWait = w }
+      }
+      return best
+    }
     for (let i = nextAttempt(options, tried, ''); i !== null; i = nextAttempt(options, tried, lastErr?.code ?? '')) {
       if (Date.now() - started > TOTAL_MS) break
+      // a long line on this model: start on the awake model not tried yet whose line is shortest
+      if (!tried.includes(i)) i = shortestLine(i, tried)
       const p = list[i]
       const again = tried.includes(i)
       tried.push(i)
@@ -192,6 +248,24 @@ ai.post('/run', requireUser, async (req, res) => {
         if (controller.signal.aborted) throw new AiError('aborted', 'থামানো হয়েছে')
       }
       provider = p
+      // wait for a free place on this model; a long line goes to the next model when there is one
+      const gate = gateFor(p.id, { maxParallel: p.max_parallel, rpm: p.rpm })
+      // move on after WAIT_SEC only when another model not tried yet has a clearly shorter line
+      const elsewhere = tried.length < MAX_ATTEMPTS && list.some((_, j) => !tried.includes(j) && lineOf(j) + 5 < lineOf(i))
+      let release: () => void
+      try {
+        release = await gate.acquire(user.id, controller.signal, {
+          maxWaitSec: elsewhere ? WAIT_SEC : undefined, capMs: WAIT_CAP_MS,
+          onWait: (w) => send({ t: 'queue', position: w.position, waitSec: w.waitSec, name: p.name }),
+        })
+      } catch (err) {
+        if (controller.signal.aborted) throw new AiError('aborted', 'থামানো হয়েছে')
+        if (!(err instanceof GateBusy)) throw err
+        lastErr = new AiError(err.code, err.message)
+        const next = nextAttempt(options, tried, err.code)
+        send({ t: 'fail', name: p.name, code: err.code, message: err.message, next: next === null ? null : list[next].name })
+        continue
+      }
       send({ t: 'try', i, total: list.length, name: p.name, model: p.model, attempt: tried.length, max: MAX_ATTEMPTS })
       const attemptTimer = AbortSignal.timeout(ATTEMPT_MS)
       const signal = AbortSignal.any([controller.signal, attemptTimer])
@@ -213,14 +287,18 @@ ai.post('/run', requireUser, async (req, res) => {
           .run(p.id, out.tokensIn, out.tokensOut, Date.now() - t0, booking!.id)
         const runId = booking!.run
         booking = undefined
-        // runId: the questions keep it, so sharing them later can earn credits (checked against ai_usage)
-        send({ t: 'done', result: isDoc ? { ...(out.json as object), ...(sources.length ? { sources } : {}) } : { ...(out.json as object), runId }, provider: { id: p.id, name: p.name, model: p.model } })
+        if (hash) doneJobs.remember(user.id, job, hash, runId)
+        // runId: the questions keep it, so sharing them later can earn credits (checked against ai_usage).
+        // Copy mode only copies questions that already exist: no run id, so sharing them earns nothing.
+        send({ t: 'done', result: isDoc ? { ...(out.json as object), ...(sources.length ? { sources } : {}) } : { ...(out.json as object), ...(copyMode ? {} : { runId }) }, provider: { id: p.id, name: p.name, model: p.model } })
         return void res.end()
       } catch (err) {
         if (controller.signal.aborted) throw new AiError('aborted', 'থামানো হয়েছে')
         let e = err instanceof AiError ? err : new AiError('server', (err as Error).message)
         if (e.code === 'aborted' || attemptTimer.aborted) e = new AiError('timeout', 'AI অনেক সময় নিচ্ছে')
         lastErr = e
+        // a 429: fewer calls per minute to this model for a while, besides the rest
+        if (e.code === 'rate_limit') gate.rateLimited()
         resting.set(p.id, Date.now() + (REST_MS[e.code] ?? 30_000))
         db.prepare('INSERT INTO ai_usage(user_id, provider_id, task, ok, error, ms, created_at) VALUES(?, ?, ?, 0, ?, ?, ?)')
           .run(user.id, p.id, String(task), `${e.code}: ${e.message}`.slice(0, 300), Date.now() - t0, Date.now())
@@ -229,12 +307,19 @@ ai.post('/run', requireUser, async (req, res) => {
         const next = nextAttempt(options, tried, e.code)
         send({ t: 'fail', name: p.name, code: e.code, message: e.message, next: next === null ? null : list[next].name })
         // the loop tries the next model
+      } finally {
+        release()
       }
     }
     provider = undefined
+    if (lastErr?.code === 'busy' || lastErr?.code === 'gate_timeout')
+      throw new AiError(lastErr.code, 'এখন অনেক শিক্ষক একসাথে AI ব্যবহার করছেন। আপনার আজকের সীমা বা ক্রেডিট থেকে কিছু কাটা হয়নি — এক-দুই মিনিট পরে আবার চেষ্টা করুন।')
     throw new AiError(lastErr?.code ?? 'server', `${tried.length} বার চেষ্টা করেও AI উত্তর দিতে পারেনি। আপনার আজকের সীমা বা ক্রেডিট থেকে কিছু কাটা হয়নি — কিছুক্ষণ পরে আবার চেষ্টা করুন।`.replace(/\d/g, (d) => '০১২৩৪৫৬৭৮৯'[Number(d)]))
   } catch (err) {
     const e = err instanceof AiError ? err : new AiError('server', (err as Error).message)
+    // refused or stopped runs are written down for the admin (ok = 3: never a use, never a model failure)
+    if (STOPPED.has(e.code)) db.prepare('INSERT INTO ai_usage(user_id, provider_id, task, ok, error, created_at) VALUES(?, NULL, ?, 3, ?, ?)')
+      .run(user.id, String(task).slice(0, 20), `${e.code}: ${e.message}`.slice(0, 300), Date.now())
     if (provider && e.code !== 'limit' && e.code !== 'plan_limit' && e.code !== 'bad_request' && e.code !== 'aborted') {
       db.prepare('INSERT INTO ai_usage(user_id, provider_id, task, ok, error, created_at) VALUES(?, ?, ?, 0, ?, ?)')
         .run(user.id, provider?.id ?? null, String(task), e.code, Date.now())
@@ -242,8 +327,9 @@ ai.post('/run', requireUser, async (req, res) => {
     if (streaming) { if (!res.writableEnded) { send({ t: 'error', error: e.code, message: e.message }); res.end() } }
     else if (!res.headersSent) res.status(e.code === 'limit' || e.code === 'plan_limit' ? 429 : e.code === 'email' ? 403 : e.code === 'bad_request' ? 400 : 502).json({ error: e.code, message: e.message })
   } finally {
+    clearInterval(beat)
     // a call that did not finish gives back the use and the credits it booked
     booking?.release()
-    if (counted) runningFor.set(user.id, Math.max(0, (runningFor.get(user.id) ?? 1) - 1))
+    endRun?.()
   }
 })

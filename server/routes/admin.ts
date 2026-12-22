@@ -103,10 +103,19 @@ admin.delete('/users/:id', (req, res) => {
 })
 
 // ---------- AI providers ----------
-interface PRow { id: number; name: string; kind: ProviderInfo['kind']; base_url: string; api_key_enc: string; model: string; vision: number; enabled: number; is_default: number; auto_off_at?: number | null; auto_off_reason?: string; tier: string; category: string }
+interface PRow { id: number; name: string; kind: ProviderInfo['kind']; base_url: string; api_key_enc: string; model: string; vision: number; enabled: number; is_default: number; auto_off_at?: number | null; auto_off_reason?: string; tier: string; category: string; max_parallel: number; rpm: number }
 const tierOf = (v: unknown, d = 'free') => (v === 'free' || v === 'paid' ? v : d)
 const catOf = (v: unknown, d = 'text') => ((PROVIDER_CATEGORIES as readonly string[]).includes(String(v)) ? String(v) : d)
-const toInfo = (r: PRow): ProviderInfo => ({ id: r.id, name: r.name, kind: r.kind, baseUrl: r.base_url, model: r.model, vision: !!r.vision, enabled: !!r.enabled, isDefault: !!r.is_default, hasKey: !!r.api_key_enc, autoOffAt: r.enabled ? null : r.auto_off_at ?? null, autoOffReason: r.auto_off_reason ?? '', tier: tierOf(r.tier) as ProviderInfo['tier'], category: catOf(r.category) as ProviderInfo['category'] })
+const toInfo = (r: PRow): ProviderInfo => ({ id: r.id, name: r.name, kind: r.kind, baseUrl: r.base_url, model: r.model, vision: !!r.vision, enabled: !!r.enabled, isDefault: !!r.is_default, hasKey: !!r.api_key_enc, autoOffAt: r.enabled ? null : r.auto_off_at ?? null, autoOffReason: r.auto_off_reason ?? '', tier: tierOf(r.tier) as ProviderInfo['tier'], category: catOf(r.category) as ProviderInfo['category'], maxParallel: r.max_parallel ?? 4, rpm: r.rpm ?? 0 })
+/** The line limits from the form: whole numbers, calls at once 1-100, calls per minute 0-10000; null when out of range. */
+function gateLimits(b: { maxParallel?: unknown; rpm?: unknown }, d: { max_parallel: number; rpm: number }) {
+  const num = (v: unknown, def: number) => (v === undefined || v === null || v === '' ? def : Number(v))
+  const maxParallel = num(b.maxParallel, d.max_parallel), rpm = num(b.rpm, d.rpm)
+  if (!Number.isInteger(maxParallel) || maxParallel < 1 || maxParallel > 100 || !Number.isInteger(rpm) || rpm < 0 || rpm > 10000) return null
+  return { maxParallel, rpm }
+}
+const badLimits = (res: import('express').Response) =>
+  void res.status(400).json({ error: 'invalid', message: 'একসাথে কল ১–১০০ এবং মিনিটে কল ০–১০০০০ এর মধ্যে পূর্ণ সংখ্যা দিন' })
 const getP = (id: number) => db.prepare('SELECT * FROM providers WHERE id = ?').get(id) as unknown as PRow | undefined
 
 admin.get('/providers', (_req, res) => {
@@ -118,9 +127,10 @@ admin.post('/providers', (req, res) => {
   if (!b.name || !b.model || !['anthropic', 'openai', 'gemini', 'custom'].includes(b.kind)) return fail(res, 'invalid')
   if (b.kind === 'custom' && !b.baseUrl) return fail(res, 'base_url')
   if (b.baseUrl && !/^https?:\/\//i.test(String(b.baseUrl))) return fail(res, 'base_url')
+  const lim = gateLimits(b, { max_parallel: 4, rpm: 0 }); if (!lim) return badLimits(res)
   const first = (db.prepare('SELECT COUNT(*) n FROM providers').get() as { n: number }).n === 0
-  const r = db.prepare('INSERT INTO providers(name, kind, base_url, api_key_enc, model, vision, enabled, is_default, created_at, tier, category, priority) VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, (SELECT COALESCE(MAX(priority), 0) + 1 FROM providers))')
-    .run(String(b.name).slice(0, 80), b.kind, String(b.baseUrl ?? '').slice(0, 300), encrypt(String(b.apiKey ?? '')), String(b.model).slice(0, 120), b.vision === false ? 0 : 1, first ? 1 : 0, now(), tierOf(b.tier), catOf(b.category))
+  const r = db.prepare('INSERT INTO providers(name, kind, base_url, api_key_enc, model, vision, enabled, is_default, created_at, tier, category, priority, max_parallel, rpm) VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, (SELECT COALESCE(MAX(priority), 0) + 1 FROM providers), ?, ?)')
+    .run(String(b.name).slice(0, 80), b.kind, String(b.baseUrl ?? '').slice(0, 300), encrypt(String(b.apiKey ?? '')), String(b.model).slice(0, 120), b.vision === false ? 0 : 1, first ? 1 : 0, now(), tierOf(b.tier), catOf(b.category), lim.maxParallel, lim.rpm)
   res.json({ id: Number(r.lastInsertRowid) })
 })
 
@@ -130,7 +140,8 @@ admin.put('/providers/:id', (req, res) => {
   if (b.baseUrl && !/^https?:\/\//i.test(String(b.baseUrl))) return fail(res, 'base_url')
   // a saved key goes only to its own address: moving it to a new address needs the key typed again
   if (b.baseUrl !== undefined && String(b.baseUrl) !== p.base_url && !b.apiKey && p.api_key_enc) return void res.status(400).json({ error: 'invalid', message: 'নতুন ঠিকানার জন্য API key আবার দিন' })
-  db.prepare('UPDATE providers SET tier = ?, category = ? WHERE id = ?').run(tierOf(b.tier, p.tier), catOf(b.category, p.category), p.id)
+  const lim = gateLimits(b, p); if (!lim) return badLimits(res)
+  db.prepare('UPDATE providers SET tier = ?, category = ?, max_parallel = ?, rpm = ? WHERE id = ?').run(tierOf(b.tier, p.tier), catOf(b.category, p.category), lim.maxParallel, lim.rpm, p.id)
   db.prepare('UPDATE providers SET name = ?, base_url = ?, model = ?, vision = ?, enabled = ?, api_key_enc = ? WHERE id = ?')
     .run(String(b.name ?? p.name).slice(0, 80), String(b.baseUrl ?? p.base_url).slice(0, 300), String(b.model ?? p.model).slice(0, 120), b.vision === undefined ? p.vision : b.vision ? 1 : 0, b.enabled === undefined ? p.enabled : b.enabled ? 1 : 0,
       b.apiKey ? encrypt(String(b.apiKey)) : p.api_key_enc, p.id)
@@ -312,6 +323,8 @@ admin.get('/stats', (_req, res) => {
     papers: n('SELECT COUNT(*) n FROM papers'),
     aiToday: n('SELECT COUNT(*) n FROM ai_usage WHERE ok = 1 AND created_at >= ?', startOfDay()),
     aiFailedToday: n('SELECT COUNT(*) n FROM ai_usage WHERE ok = 0 AND created_at >= ?', startOfDay()),
+    // runs refused (limits, email, too busy) or stopped by the teacher today: not uses, not model failures
+    aiStoppedToday: n('SELECT COUNT(*) n FROM ai_usage WHERE ok = 3 AND created_at >= ?', startOfDay()),
     bySubject: db.prepare("SELECT subject, COUNT(*) n FROM questions GROUP BY subject ORDER BY n DESC LIMIT 12").all(),
     byType: db.prepare('SELECT type, COUNT(*) n FROM questions GROUP BY type ORDER BY n DESC').all(),
     aiByDay: last14Days(db.prepare(`SELECT date(created_at / 1000 + 21600, 'unixepoch') day, SUM(ok) ok, SUM(1 - ok) failed

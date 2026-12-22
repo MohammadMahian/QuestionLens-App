@@ -11,7 +11,15 @@ import { uid } from '../lib/util.ts'
 
 /** Saves to the bank. Sharing follows the teacher's account setting (on unless they turned it off). */
 export async function saveToBank(qs: Question[], opts: { auto?: boolean } = {}) {
-  await api('/questions', { body: { questions: qs, ...opts } })
+  const r = await api<{ rewarded?: number }>('/questions', { body: { questions: qs, ...opts } })
+  noteReward(r?.rewarded)
+}
+
+/** Shared AI questions earned credits (5 AI uses = 1): say so and let the shown credit count reload. */
+export function noteReward(n: number | undefined) {
+  if (!n || n <= 0) return
+  toast(useUi.getState().lang === 'bn' ? `প্রশ্ন শেয়ার করায় ${uiNum(n)} ক্রেডিট পেয়েছেন` : `You earned ${n} credit${n > 1 ? 's' : ''} for sharing questions`)
+  window.dispatchEvent(new Event('ql-credits'))
 }
 
 /** Editable list of questions with bulk meta, save to bank and add to paper. */

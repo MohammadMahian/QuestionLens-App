@@ -23,6 +23,8 @@ const REASON: Record<string, [string, string]> = {
   permission: ['অনুমতি নেই', 'no permission'],
   bad_request: ['অনুরোধ নিচ্ছে না', 'request rejected'],
   refusal: ['উত্তর দিতে রাজি হয়নি', 'refused'],
+  busy: ['অনেক ভিড়, লাইন লম্বা', 'too busy, long line'],
+  gate_timeout: ['লাইনে অনেকক্ষণ অপেক্ষা হয়েছে', 'waited in line too long'],
 }
 
 let logId = 0
@@ -52,6 +54,9 @@ export function useAiProgress() {
           ? (bn ? `আবার চেষ্টা করছে (${uiNum(e.attempt!)}/${uiNum(e.max!)})… ${e.name} কাজ করছে` : `Retrying (${e.attempt}/${e.max})… ${e.name} is working`)
           : (bn ? `${e.name} কাজ করছে…` : `${e.name} is working…`))
         log(bn ? `${e.name} চেষ্টা করছে` : `Trying ${e.name}`)
+      } else if (e.t === 'queue') {
+        // many teachers at once: this call waits its turn on the model
+        step(sid, 'active', bn ? `লাইনে আছেন: ${uiNum(e.position)} নম্বর (~${uiNum(e.waitSec)} সেকেন্ড)` : `In line: number ${e.position} (~${e.waitSec} s)`)
       } else if (e.t === 'fail') {
         const r = REASON[e.code] ?? [e.message, e.message]
         log(`${e.name}: ${bn ? r[0] : r[1]}${e.next ? (bn ? ` → ${e.next}-এ যাচ্ছে` : ` → switching to ${e.next}`) : ''}`, 'warn')

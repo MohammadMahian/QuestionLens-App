@@ -247,6 +247,9 @@ db.exec(`CREATE TABLE IF NOT EXISTS avatars (
   const pcols = new Set((db.prepare('PRAGMA table_info(providers)').all() as { name: string }[]).map((c) => c.name))
   if (!pcols.has('tier')) db.exec(`ALTER TABLE providers ADD COLUMN tier TEXT NOT NULL DEFAULT 'free';
       ALTER TABLE providers ADD COLUMN category TEXT NOT NULL DEFAULT 'text';`)
+  // the line in front of each model: calls at the same time, and calls per minute (0 = no limit)
+  if (!pcols.has('max_parallel')) db.exec(`ALTER TABLE providers ADD COLUMN max_parallel INTEGER NOT NULL DEFAULT 4;
+      ALTER TABLE providers ADD COLUMN rpm INTEGER NOT NULL DEFAULT 0;`)
   // share reward: each AI use gets a run id the server keeps; sharing the questions of 5 different uses earns 1 credit.
   // share_rewards holds every use that was counted, for ever, so the same use never counts twice.
   const ucols5 = new Set((db.prepare('PRAGMA table_info(ai_usage)').all() as { name: string }[]).map((c) => c.name))

@@ -6,6 +6,7 @@ import { useAuth, isMixedSubject } from '../store/auth.ts'
 import { api, errorText } from '../lib/api.ts'
 import { Badge, Button, Card, Confirm, Empty, IconButton, Input, Modal, Segmented, Select, Spinner, toast, cx } from '../components/ui.tsx'
 import { QuestionEditor } from '../components/QuestionEditor.tsx'
+import { noteReward } from '../components/QuestionList.tsx'
 import { MathText } from '../components/MathText.tsx'
 import { typeLabel, qLabel, diffLabel, DIFF_COLOR } from '../lib/labels.ts'
 import { addToPaper } from '../store/paper.ts'
@@ -13,6 +14,8 @@ import { download, uid, BN_LETTERS } from '../lib/util.ts'
 import { go } from '../App.tsx'
 
 type BankQ = Question & { ownerId: number; ownerName: string; shared: boolean }
+/** questions asked from the server at a time; "show more" asks the next page */
+const PAGE = 100
 
 export function BankPage() {
   const t = useT()
@@ -21,7 +24,10 @@ export function BankPage() {
   const tax = useAuth((s) => s.taxonomy)
   const [scope, setScope] = useState<'bank' | 'mine' | 'shared'>('bank')
   const [list, setList] = useState<BankQ[] | null>(null)
+  const [total, setTotal] = useState(0)
+  const [moreBusy, setMoreBusy] = useState(false)
   const [q, setQ] = useState('')
+  const [needle, setNeedle] = useState('') // the search, sent once typing pauses
   const [showFilters, setShowFilters] = useState(false)
   const [fClass, setFClass] = useState('')
   const [fSubject, setFSubject] = useState('')
@@ -32,21 +38,43 @@ export function BankPage() {
   const [confirmDel, setConfirmDel] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
 
-  const load = useCallback(async () => {
-    setList(null)
-    try { setList(await api<BankQ[]>(`/questions?scope=${scope}`)) } catch (e) { toast(errorText(e, lang), 'error'); setList([]) }
-  }, [scope, lang])
-  useEffect(() => { load(); setSel(new Set()) }, [load])
+  useEffect(() => { const id = setTimeout(() => setNeedle(q.trim()), 300); return () => clearTimeout(id) }, [q])
+  // search and filters run on the server ("২৫" still finds "25"), so a big bank is never sent all at once
+  const filters = useMemo(() => {
+    const p = new URLSearchParams({ scope })
+    if (needle) p.set('q', needle)
+    if (fClass) p.set('className', fClass)
+    if (fSubject) p.set('subject', fSubject)
+    if (fType) p.set('type', fType)
+    if (fDiff !== 'any') p.set('difficulty', fDiff)
+    return p.toString()
+  }, [scope, needle, fClass, fSubject, fType, fDiff])
+  const anyFilter = !!(needle || fClass || fSubject || fType || fDiff !== 'any')
+  // only the newest request may fill the list (an older, slower answer is dropped)
+  const ask = useRef(0)
+  const fetchPage = useCallback((offset: number, limit = PAGE) => api<{ items: BankQ[]; total: number }>(`/questions?${filters}&limit=${limit}&offset=${offset}`), [filters])
+  // keep: after a delete, share, edit or import, ask again for as many as were shown (the server caps it at
+  // 500), so a teacher deep in the list is not sent back to the first 100
+  const load = useCallback(async (keep = 0) => {
+    const n = ++ask.current
+    if (!keep) setList(null)
+    try { const r = await fetchPage(0, Math.min(Math.max(keep, PAGE), 500)); if (n === ask.current) { setList(r.items); setTotal(r.total) } }
+    catch (e) { if (n === ask.current) { toast(errorText(e, lang), 'error'); setList([]); setTotal(0) } }
+  }, [fetchPage, lang])
+  useEffect(() => { load() }, [load])
+  useEffect(() => { setSel(new Set()) }, [scope])
+  const more = async () => {
+    const n = ask.current
+    setMoreBusy(true)
+    try {
+      const r = await fetchPage(list?.length ?? 0)
+      if (n !== ask.current) return
+      setList((cur) => { const have = new Set((cur ?? []).map((x) => x.id)); return [...(cur ?? []), ...r.items.filter((x) => !have.has(x.id))] })
+      setTotal(r.total)
+    } catch (e) { toast(errorText(e, lang), 'error') } finally { setMoreBusy(false) }
+  }
 
-  const filtered = useMemo(() => {
-    // "২৫" finds "25" and the other way round
-    const digits = (s: string) => s.replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
-    const needle = digits(q.trim().toLowerCase())
-    return (list ?? []).filter((x) =>
-      (!fClass || x.meta.className === fClass) && (!fSubject || x.meta.subject === fSubject) && (!fType || x.type === fType) &&
-      (fDiff === 'any' || x.meta.difficulty === fDiff) &&
-      (!needle || digits([x.stem, x.meta.chapter, ...x.items.map((i) => i.text)].join(' ').toLowerCase()).includes(needle)))
-  }, [list, q, fClass, fSubject, fType, fDiff])
+  const filtered = list ?? []
 
   const selected = filtered.filter((x) => sel.has(x.id))
   const mineSelected = selected.filter((x) => x.ownerId === user.id)
@@ -56,13 +84,13 @@ export function BankPage() {
   const del = async () => {
     try {
       await api('/questions/delete', { body: { ids: mineSelected.map((x) => x.id) } })
-      toast(t(`${uiNum(mineSelected.length)}টি প্রশ্ন মুছে ফেলা হয়েছে`, `${mineSelected.length} questions deleted`)); setSel(new Set()); load()
+      toast(t(`${uiNum(mineSelected.length)}টি প্রশ্ন মুছে ফেলা হয়েছে`, `${mineSelected.length} questions deleted`)); setSel(new Set()); load(list?.length)
     } catch (e) { toast(errorText(e, lang), 'error') }
   }
   const share = async () => {
     try {
-      await api('/questions/share', { body: { ids: mineSelected.map((x) => x.id), shared: true } })
-      toast(t('শেয়ার করা হয়েছে', 'Shared')); load()
+      const r = await api<{ rewarded?: number }>('/questions/share', { body: { ids: mineSelected.map((x) => x.id), shared: true } })
+      toast(t('শেয়ার করা হয়েছে', 'Shared')); noteReward(r?.rewarded); load(list?.length)
     } catch (e) { toast(errorText(e, lang), 'error') }
   }
   const toPaper = () => {
@@ -73,9 +101,13 @@ export function BankPage() {
     if (!n) toast(t('এগুলো আগে থেকেই প্রশ্নপত্রে আছে', 'These are already on the paper'), 'info')
     else toast(t(`${uiNum(n)}টি প্রশ্ন প্রশ্নপত্রে যোগ হয়েছে`, `${n} questions added to the paper`) + (skip ? t(` (${uiNum(skip)}টি আগে থেকেই ছিল)`, ` (${skip} were already there)`) : ''))
   }
-  const exportJson = () => {
-    const data = { app: 'questionlens', kind: 'questions', version: 1, questions: (selected.length ? selected : filtered).map(({ ownerId: _o, ownerName: _n, shared: _s, ...rest }) => rest) }
-    download('questionlens-questions.json', JSON.stringify(data, null, 2), 'application/json')
+  const exportJson = async () => {
+    try {
+      // nothing picked: every question that matches the search and filters, not only the pages shown
+      const all = selected.length ? selected : await api<BankQ[]>(`/questions?${filters}`)
+      const data = { app: 'questionlens', kind: 'questions', version: 1, questions: all.map(({ ownerId: _o, ownerName: _n, shared: _s, ...rest }) => rest) }
+      download('questionlens-questions.json', JSON.stringify(data, null, 2), 'application/json')
+    } catch (e) { toast(errorText(e, lang), 'error') }
   }
   const importJson = async (f: File) => {
     try {
@@ -84,15 +116,15 @@ export function BankPage() {
       if (!Array.isArray(qs) || !qs.every((x) => x && typeof x.stem === 'string' && x.type)) throw new Error('bad')
       // importing the same file twice must not double the bank: skip questions already there
       const key = (x: Question) => x.type + '|' + x.stem.replace(/\s+/g, ' ').trim()
-      const have = new Set((list ?? []).filter((x) => x.ownerId === user.id).map(key))
+      const have = new Set((await api<BankQ[]>('/questions?scope=mine')).map(key)) // all of mine, not only the pages shown
       const fresh = qs.filter((x) => !have.has(key(x)))
       if (fresh.length) await api('/questions', { body: { questions: fresh.map((x) => ({ ...x, id: uid(), aiOriginal: undefined })) } })
       const skipped = qs.length - fresh.length
-      toast(t(`${uiNum(fresh.length)}টি প্রশ্ন ইমপোর্ট হয়েছে`, `${fresh.length} questions imported`) + (skipped ? t(` (${uiNum(skipped)}টি আগে থেকেই ছিল)`, ` (${skipped} were already there)`) : ''), fresh.length ? 'success' : 'info'); load()
+      toast(t(`${uiNum(fresh.length)}টি প্রশ্ন ইমপোর্ট হয়েছে`, `${fresh.length} questions imported`) + (skipped ? t(` (${uiNum(skipped)}টি আগে থেকেই ছিল)`, ` (${skipped} were already there)`) : ''), fresh.length ? 'success' : 'info'); load(list?.length)
     } catch { toast(t('ফাইলটি সঠিক QuestionLens JSON নয়', 'Not a valid QuestionLens JSON file'), 'error') }
   }
   const saveEdit = async (x: BankQ) => {
-    try { await api(`/questions/${x.id}`, { method: 'PUT', body: x }); setEditing(null); load(); toast(t('সংরক্ষিত', 'Saved')) } catch (e) { toast(errorText(e, lang), 'error') }
+    try { const r = await api<{ rewarded?: number }>(`/questions/${x.id}`, { method: 'PUT', body: x }); setEditing(null); load(list?.length); toast(t('সংরক্ষিত', 'Saved')); noteReward(r?.rewarded) } catch (e) { toast(errorText(e, lang), 'error') }
   }
 
   const nFilters = [fClass, fSubject, fType, fDiff !== 'any'].filter(Boolean).length
@@ -154,7 +186,7 @@ export function BankPage() {
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="ghost" icon={allSel ? <CheckSquare className="size-4" /> : <SquareIcon className="size-4" />}
           onClick={() => setSel(allSel ? new Set() : new Set(filtered.map((x) => x.id)))}>{allSel ? t('বাছাই বাতিল', 'Clear selection') : t('সব বাছাই', 'Select all')}</Button>
-        <span className="text-sm text-slate-500">{t(`${uiNum(filtered.length)}টি প্রশ্ন · ${uiNum(selected.length)}টি বাছাই`, `${filtered.length} questions · ${selected.length} selected`)}</span>
+        <span className="text-sm text-slate-500">{t(`${uiNum(total)}টি প্রশ্ন · ${uiNum(selected.length)}টি বাছাই`, `${total} questions · ${selected.length} selected`)}</span>
         <div className="ml-auto flex flex-wrap gap-2">
           <span className="hidden flex-wrap gap-2 sm:flex">{selActions}</span>
           <Button size="sm" icon={<Download className="size-4" />} disabled={!filtered.length} onClick={exportJson}>JSON</Button>
@@ -165,11 +197,11 @@ export function BankPage() {
 
       {list === null ? <div className="grid place-items-center py-16"><Spinner className="size-7" /></div>
         : filtered.length === 0 ? (
-          <Card><Empty icon={<Library className="size-5" />} title={list.length ? t('কিছু পাওয়া যায়নি', 'Nothing found') : t('ব্যাংক এখনো খালি', 'The bank is empty')}
-            text={list.length ? t('ফিল্টার বদলে দেখুন।', 'Try other filters.') : t('"প্রশ্ন তৈরি" পাতায় প্রশ্ন বানিয়ে "ব্যাংকে সংরক্ষণ" চাপুন।', 'Make questions on "Create Question" and press "Save to bank".')}
-            action={!list.length ? <Button variant="primary" onClick={() => go('create')}>{t('প্রশ্ন তৈরি করুন', 'Create questions')}</Button>
+          <Card><Empty icon={<Library className="size-5" />} title={anyFilter ? t('কিছু পাওয়া যায়নি', 'Nothing found') : t('ব্যাংক এখনো খালি', 'The bank is empty')}
+            text={anyFilter ? t('ফিল্টার বদলে দেখুন।', 'Try other filters.') : t('"প্রশ্ন তৈরি" পাতায় প্রশ্ন বানিয়ে "ব্যাংকে সংরক্ষণ" চাপুন।', 'Make questions on "Create Question" and press "Save to bank".')}
+            action={!anyFilter ? <Button variant="primary" onClick={() => go('create')}>{t('প্রশ্ন তৈরি করুন', 'Create questions')}</Button>
               : <Button onClick={() => { setQ(''); setFClass(''); setFSubject(''); setFType(''); setFDiff('any') }}>{t('ফিল্টার মুছুন', 'Clear filters')}</Button>} /></Card>
-        ) : (
+        ) : (<>
           <ul className="space-y-2">
             {filtered.map((x) => {
               const mixed = x.mixed ?? isMixedSubject(x.meta.subject)
@@ -201,7 +233,14 @@ export function BankPage() {
               )
             })}
           </ul>
-        )}
+          {filtered.length < total && (
+            <div className="flex justify-center p-3">
+              <Button size="sm" disabled={moreBusy} icon={moreBusy ? <Spinner className="size-4" /> : undefined} onClick={more}>
+                {t(`আরো দেখুন (${uiNum(Math.min(PAGE, total - filtered.length))}টি · মোট ${uiNum(total)})`, `Show more (${Math.min(PAGE, total - filtered.length)} of ${total - filtered.length} left)`)}
+              </Button>
+            </div>
+          )}
+        </>)}
 
       {selected.length > 0 && (
         <div className="fixed inset-x-2 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-30 rounded-2xl border border-slate-200 bg-white/95 p-2 shadow-lg backdrop-blur dark:border-slate-700 dark:bg-slate-900/95 sm:hidden">

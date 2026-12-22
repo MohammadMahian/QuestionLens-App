@@ -16,6 +16,8 @@ export type AiEvent =
   | { t: 'try'; i: number; total: number; name: string; model: string; attempt?: number; max?: number }
   | { t: 'retry'; attempt: number; max: number; code: string; name: string }
   | { t: 'fail'; name: string; code: string; message: string; next: string | null }
+  /** many teachers at once: waiting in line for this model (place 1 = next) */
+  | { t: 'queue'; position: number; waitSec: number; name: string }
   | { t: 'done'; result: AiResult; provider: AiUsed }
   | { t: 'error'; error: string; message: string }
 export interface AiUsed { id: number; name: string; model: string }
@@ -40,10 +42,17 @@ export function shouldResend(err: unknown, sent: number, aborted: boolean): bool
   return err instanceof TypeError
 }
 
+/**
+ * Every job gets an id before it is sent, so a resend after a broken line carries the same id and the server
+ * counts it as the same use, not a second one.
+ */
+export const withJob = (body: RunBody): RunBody => (body.job ? body : { ...body, job: uid() })
+
 export async function runAi(body: RunBody, signal?: AbortSignal, onEvent?: (e: AiEvent) => void): Promise<{ result: AiResult; provider: AiUsed }> {
+  const once = withJob(body)
   for (let sent = 1; ; sent++) {
     try {
-      return await runAiOnce(body, signal, onEvent)
+      return await runAiOnce(once, signal, onEvent)
     } catch (err) {
       if (!shouldResend(err, sent, !!signal?.aborted)) throw err
       onEvent?.({ t: 'retry', attempt: sent + 1, max: SEND_TIMES, code: 'connection', name: '' })

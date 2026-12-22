@@ -99,7 +99,8 @@ function FreeLimitBar() {
     const load = () => api<NonNullable<typeof u>>('/me/plan').then(setU, () => {})
     load()
     window.addEventListener('ql-ai-done', load)
-    return () => window.removeEventListener('ql-ai-done', load)
+    window.addEventListener('ql-credits', load) // credits earned by sharing questions
+    return () => { window.removeEventListener('ql-ai-done', load); window.removeEventListener('ql-credits', load) }
   }, [plan])
   if (plan !== 'free' || !u) return null
   const aiLeft = Math.max(0, u.limits.aiPerDay - u.used.ai), imgLeft = Math.max(0, u.limits.imagesPerDay - u.used.images)

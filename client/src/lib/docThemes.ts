@@ -48,13 +48,18 @@ export interface SlideFrame {
   /** the short accent line under the heading */
   rule: Box
   body: Box
-  /** the picture panel (full height on the right) when the slide has one */
+  /** the picture panel (on the right, top down to the footer band) when the slide has one */
   image: Box | null
 }
+/** The footer band of a content slide: institution · subject on the left, the slide number on the right. */
+export const FOOTER_TOP = 6.9
+export const FOOTER_TEXT: Box = { x: 0.6, y: 7.0, w: 7, h: 0.35 }
+export const SLIDE_NUM: Box = { x: 12.3, y: 7.0, w: 0.6, h: 0.35 }
 /** Where the heading, body and picture go on a content slide. */
 export function slideFrame(th: DocTheme, withImage: boolean): SlideFrame {
   const x0 = th.deco === 'bar' || th.deco === 'block' ? 0.8 : 0.6
-  const image = withImage ? { x: SLIDE_W * 0.6, y: 0, w: SLIDE_W * 0.4, h: SLIDE_H } : null
+  // the picture stops above the footer band, so it never hides the slide number or the institution
+  const image = withImage ? { x: SLIDE_W * 0.6, y: 0, w: SLIDE_W * 0.4, h: FOOTER_TOP } : null
   const right = image ? image.x - 0.45 : SLIDE_W - 0.6
   const w = right - x0
   return {

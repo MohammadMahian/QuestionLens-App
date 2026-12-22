@@ -17,7 +17,7 @@ import { runAi, useProviders } from '../lib/ai.ts'
 import { api, errorText } from '../lib/api.ts'
 import { AiProgressCard, useAiProgress } from '../components/AiProgress.tsx'
 import { download, uid } from '../lib/util.ts'
-import { THEMES, themeOf, titleColors, slideFrame, titleFrame, imageBox, statParts, statJoin, bodyPt, stepCards, statGrid, cq, pt, SLIDE_W, SLIDE_H, type Box, type DocTheme } from '../lib/docThemes.ts'
+import { THEMES, themeOf, titleColors, slideFrame, titleFrame, imageBox, statParts, statJoin, bodyPt, stepCards, statGrid, cq, pt, SLIDE_W, SLIDE_H, FOOTER_TEXT, SLIDE_NUM, type Box, type DocTheme } from '../lib/docThemes.ts'
 import { autoImages, fromHit, fromUpload, imageData, imgSrc, searchImages, type ImageHit } from '../lib/slideImages.ts'
 import { toEditHtml, fromEditDom, plainText } from '../lib/rich.ts'
 
@@ -362,8 +362,8 @@ function SlidesView({ d, th, info, edit, setDoc, putImage }: ViewProps & { putIm
             </AnimBar>
             <div className={card} style={{ background: th.bg, color: th.ink }}>
               <Deco th={th} />
-              <div className="absolute opacity-60" style={{ ...abs({ x: 0.6, y: 7.0, w: 7, h: 0.35 }), fontSize: pt(11) }}>{[info.institution, info.subject].filter(Boolean).join(' · ')}</div>
-              <div className="absolute opacity-80" style={{ ...abs({ x: 12.3, y: 7.0, w: 0.6, h: 0.35 }), fontSize: pt(11) }}>{uiNum(i + 2)}</div>
+              <div className="absolute opacity-60" style={{ ...abs(FOOTER_TEXT), fontSize: pt(11) }}>{[info.institution, info.subject].filter(Boolean).join(' · ')}</div>
+              <div className="absolute opacity-80" style={{ ...abs(SLIDE_NUM), fontSize: pt(11) }}>{uiNum(i + 2)}</div>
               {img && <div ref={(el) => { pics.current[i] = el }}><SlidePicture img={img} panel={fr.image!} th={th} /></div>}
               <div className="flex items-end overflow-hidden" style={{ ...abs(fr.heading), fontSize: pt(28), color: th.accent }}>
                 <RichEditable className="block font-bold leading-tight" value={s.heading} onChange={(v) => edit(i, { heading: v })} />
