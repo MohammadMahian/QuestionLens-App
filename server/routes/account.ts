@@ -67,7 +67,7 @@ account.post('/signup', (req, res) => {
   tooMany(`signup|${req.ip}`, 5, 3600_000)
   db.prepare('INSERT INTO profiles(user_id, data) VALUES(?, ?)').run(id, JSON.stringify({ institution }))
   createSession(res, id, isSecure(req))
-  if (mailReady()) void sendCode(id).catch((e) => console.error('code mail failed:', (e as Error).message))
+  if (mailReady()) void sendCode(id, siteUrl(req)).catch((e) => console.error('code mail failed:', (e as Error).message))
   res.json({ user: toUser(db.prepare('SELECT * FROM users WHERE id = ?').get(id) as unknown as UserRow) })
 })
 
@@ -168,18 +168,23 @@ account.put('/me', requireUser, (req, res) => {
   }
   db.prepare(`UPDATE users SET name = ?, phone = ?, email = ?${changed ? ', email_verified = 0' : ''} WHERE id = ?`).run(name, phone, email, req.user!.id)
   if (changed && req.user!.email) notifyEmailChanged({ name: req.user!.name, email: req.user!.email }, email)
-  if (changed && email && mailReady()) void sendCode(req.user!.id).catch((e) => console.error('code mail failed:', (e as Error).message))
+  if (changed && email && mailReady()) void sendCode(req.user!.id, siteUrl(req)).catch((e) => console.error('code mail failed:', (e as Error).message))
   res.json({ user: toUser(db.prepare('SELECT * FROM users WHERE id = ?').get(req.user!.id) as unknown as UserRow) })
 })
 
 // ---------- email check: a 6-digit code sent to the address ----------
-async function sendCode(userId: number) {
+/** How long the one-click link in the mail works (the 6-digit code works 15 minutes). */
+export const LINK_MS = 24 * 3600_000
+async function sendCode(userId: number, site: string | null) {
   const u = db.prepare('SELECT name, email FROM users WHERE id = ?').get(userId) as { name: string; email: string } | undefined
   if (!u?.email) throw new Error('no email')
   const code = String(randomInt(0, 1_000_000)).padStart(6, '0')
-  db.prepare('INSERT OR REPLACE INTO email_codes(user_id, email, code_hash, expires_at, tries) VALUES(?, ?, ?, ?, 0)')
-    .run(userId, u.email.toLowerCase(), sha(userId + ':' + code), Date.now() + 15 * 60_000)
-  const m = codeMail(u.name, code)
+  // the link carries a long random token (only its hash is kept); after # so it never reaches server logs
+  const token = site ? randomBytes(32).toString('base64url') : ''
+  const now = Date.now()
+  db.prepare('INSERT OR REPLACE INTO email_codes(user_id, email, code_hash, expires_at, tries, link_hash, link_expires_at) VALUES(?, ?, ?, ?, 0, ?, ?)')
+    .run(userId, u.email.toLowerCase(), sha(userId + ':' + code), now + 15 * 60_000, token ? sha(token) : null, token ? now + LINK_MS : 0)
+  const m = codeMail(u.name, code, token ? `${site}/#/verify-email/${token}` : undefined)
   await sendMail(u.email, `${code} — ${getSetting('mail_from') || 'QuestionLens'} verification code · যাচাই কোড`, m.text, m.html)
 }
 
@@ -189,7 +194,7 @@ account.post('/me/email/send', requireUser, async (req, res) => {
   if (u.emailVerified) return void res.json({ ok: true, verified: true })
   if (!mailReady()) return void res.status(503).json(bad('ইমেইল পাঠানো এখনো চালু হয়নি — অ্যাডমিনের সাথে যোগাযোগ করুন', 'mail_off'))
   if (tooMany(`code|${u.id}`, 1, 60_000) || tooMany(`code-h|${u.id}`, 5, 3600_000)) return void res.status(429).json(bad('একটু পরে আবার কোড চান (প্রতি মিনিটে একবার, ঘণ্টায় ৫ বার)', 'too_many'))
-  try { await sendCode(u.id) } catch (e) {
+  try { await sendCode(u.id, siteUrl(req)) } catch (e) {
     console.error('code mail failed:', (e as Error).message)
     return void res.status(502).json(bad('ইমেইল পাঠানো যায়নি — ঠিকানা ঠিক আছে কিনা দেখুন, বা পরে চেষ্টা করুন', 'mail_failed'))
   }
@@ -207,8 +212,29 @@ account.post('/me/email/verify', requireUser, (req, res) => {
     return void res.status(400).json(bad('কোড মেলেনি — ইমেইলের ৬ সংখ্যার কোডটি আবার দেখে লিখুন', 'bad_code'))
   }
   db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(u.id)
-  db.prepare('DELETE FROM email_codes WHERE user_id = ?').run(u.id)
+  // the code is used up; the mail's button still says "confirmed" until it runs out
+  db.prepare('UPDATE email_codes SET expires_at = 0 WHERE user_id = ?').run(u.id)
   res.json({ user: toUser(db.prepare('SELECT * FROM users WHERE id = ?').get(u.id) as unknown as UserRow) })
+})
+
+/**
+ * The "Verify email" button in the mail. Works without logging in (the mail may be opened on a phone),
+ * because only the owner of the inbox has the token. The page posts it (a mail scanner that only
+ * fetches links never verifies anything). It works 24 hours and only for the address it was sent to;
+ * pressed again it only confirms that same address again.
+ */
+account.post('/email/verify-link', (req, res) => {
+  const token = String(req.body?.token ?? '')
+  const row = /^[\w-]{40,64}$/.test(token)
+    ? db.prepare('SELECT user_id, email, link_expires_at FROM email_codes WHERE link_hash = ?').get(sha(token)) as { user_id: number; email: string; link_expires_at: number } | undefined
+    : undefined
+  const u = row && db.prepare('SELECT id, email, email_verified FROM users WHERE id = ? AND active = 1').get(row.user_id) as { id: number; email: string; email_verified: number } | undefined
+  if (!row || !u || row.link_expires_at < Date.now() || row.email !== String(u.email ?? '').toLowerCase())
+    return void res.status(400).json(bad('লিংকটি আর কাজ করছে না — সাইটে লগইন করে নতুন কোড চান', 'link_expired'))
+  db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(u.id)
+  // the code is used up; pressing the button again (or after the code) only says "confirmed" again
+  db.prepare('UPDATE email_codes SET expires_at = 0 WHERE user_id = ?').run(u.id)
+  res.json({ ok: true, email: u.email })
 })
 
 account.put('/me/auto-share', requireUser, (req, res) => {

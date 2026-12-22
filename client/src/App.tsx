@@ -13,7 +13,7 @@ import { AdminApp } from './AdminApp.tsx'
 import { LangToggle, ThemeToggle } from './components/Toggles.tsx'
 import { AccountPage } from './pages/Account.tsx'
 import { Avatar } from './components/Avatar.tsx'
-import { EmailGate, siteMail } from './components/EmailVerify.tsx'
+import { EmailGate, siteMail, VerifyEmailLink, verifyToken } from './components/EmailVerify.tsx'
 import { PlansPage } from './pages/Plans.tsx'
 import { UserNotices } from './components/UserNotices.tsx'
 
@@ -54,6 +54,8 @@ export function App() {
   if (isAdminPath()) return <><AdminApp status={status} /><Toaster /></>
   // First-time setup happens only in the admin panel.
   if (status === 'setup') return <div className="grid min-h-screen place-items-center p-6 text-center text-slate-500">{useUi.getState().lang === 'bn' ? 'ওয়েবসাইটটি এখনো চালু হয়নি।' : 'This website is not ready yet.'}</div>
+  // the mail's "Verify email" button works on any device, logged in or not
+  if (verifyToken()) return <><VerifyEmailLink /><Toaster /></>
   // a password-reset link opens its form even on a device that is logged in
   if (status === 'login' || resetToken()) return <><LoginPage setup={false} /><Toaster /></>
   return <><TeacherApp /><Toaster /></>

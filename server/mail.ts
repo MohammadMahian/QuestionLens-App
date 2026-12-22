@@ -109,15 +109,21 @@ This is an automated email — please do not reply.<br>এটি একটি �
   return { text, html }
 }
 
-export function codeMail(name: string, code: string) {
+/** The email check: a 6-digit code, and (when the site address is known) a button that verifies in one click. */
+export function codeMail(name: string, code: string, verifyUrl?: string) {
   const b = brand()
   return render({
     preheader: `Your verification code is ${code} · আপনার যাচাই কোড ${code}`, code,
-    en: { title: 'Verify your email', greeting: `Hi ${name},`, lines: [`Enter the code below in ${b} to verify your email address.`],
-      expiry: 'This code works for 15 minutes and can be used only once.',
+    ...(verifyUrl ? { button: { label: 'Verify email · ইমেইল যাচাই করুন', url: verifyUrl } } : {}),
+    en: { title: 'Verify your email', greeting: `Hi ${name},`, lines: [verifyUrl
+        ? `Press the button below to verify your email address, or enter the code in ${b}.`
+        : `Enter the code below in ${b} to verify your email address.`],
+      expiry: verifyUrl ? 'The code works for 15 minutes and only once; the button works for 24 hours.' : 'This code works for 15 minutes and can be used only once.',
       safety: 'If you did not ask for this, you can ignore this email — someone may have typed your address by mistake.' },
-    bn: { title: 'আপনার ইমেইল যাচাই করুন', greeting: `প্রিয় ${name},`, lines: [`${b}-এ আপনার ইমেইল ঠিকানা যাচাই করতে উপরের কোডটি অ্যাপে লিখুন।`],
-      expiry: 'কোডটি ১৫ মিনিট কাজ করবে, আর একবারই ব্যবহার করা যাবে।',
+    bn: { title: 'আপনার ইমেইল যাচাই করুন', greeting: `প্রিয় ${name},`, lines: [verifyUrl
+        ? `উপরের "ইমেইল যাচাই করুন" বোতাম চাপলেই যাচাই হয়ে যাবে। অথবা কোডটি ${b}-এ লিখুন।`
+        : `${b}-এ আপনার ইমেইল ঠিকানা যাচাই করতে উপরের কোডটি অ্যাপে লিখুন।`],
+      expiry: verifyUrl ? 'কোডটি ১৫ মিনিট কাজ করবে, আর একবারই ব্যবহার করা যাবে; বোতামটি ২৪ ঘণ্টা কাজ করবে।' : 'কোডটি ১৫ মিনিট কাজ করবে, আর একবারই ব্যবহার করা যাবে।',
       safety: 'আপনি এই অনুরোধ না করে থাকলে ইমেইলটি উপেক্ষা করুন — কেউ হয়তো ভুল করে আপনার ঠিকানা লিখেছে।' },
   })
 }

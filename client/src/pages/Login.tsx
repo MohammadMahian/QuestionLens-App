@@ -4,6 +4,7 @@ import { useAuth } from '../store/auth.ts'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { Button, Field, Input, PasswordInput } from '../components/ui.tsx'
 import { api, errorText, ApiError } from '../lib/api.ts'
+import { submitWhenFull } from '../lib/otp.ts'
 
 type Mode = 'login' | 'signup' | 'forgot' | 'reset'
 
@@ -24,7 +25,7 @@ export function LoginPage({ setup, admin = false }: { setup: boolean; admin?: bo
   const [twoFa, setTwoFa] = useState<{ token: string; code: string; recovery: boolean } | null>(null)
   const submit2fa = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!twoFa) return
+    if (!twoFa || busy) return
     setErr(''); setBusy(true)
     try {
       await useAuth.getState().login2fa(twoFa.token, twoFa.recovery ? { recoveryCode: twoFa.code.trim() } : { code: twoFa.code.replace(/\s+/g, '') })
@@ -102,7 +103,7 @@ export function LoginPage({ setup, admin = false }: { setup: boolean; admin?: bo
                 : t('ফোনের Authenticator অ্যাপে QuestionLens-এর ৬ অঙ্কের কোডটি দিন।', 'Enter the 6-digit QuestionLens code from the authenticator app on your phone.')}</p>
             </div>
             <Field label={twoFa.recovery ? t('রিকভারি কোড', 'Recovery code') : t('৬ অঙ্কের কোড', '6-digit code')}>
-              {(id) => <Input id={id} value={twoFa.code} onChange={(e) => setTwoFa({ ...twoFa, code: e.target.value })} required autoFocus autoComplete="one-time-code"
+              {(id) => <Input id={id} value={twoFa.code} onChange={(e) => { setTwoFa({ ...twoFa, code: e.target.value }); if (!twoFa.recovery) submitWhenFull(e, twoFa.code) }} required autoFocus autoComplete="one-time-code"
                 inputMode={twoFa.recovery ? 'text' : 'numeric'} pattern={twoFa.recovery ? undefined : '[0-9০-৯ ]{6,7}'} maxLength={twoFa.recovery ? 11 : 7} autoCapitalize="characters" spellCheck={false}
                 className="text-center font-mono text-lg tracking-[0.3em]" placeholder={twoFa.recovery ? 'XXXXX-XXXXX' : '123456'} />}
             </Field>

@@ -5,6 +5,7 @@ import { ShieldAlert, ShieldCheck, KeyRound, Copy, Download, RefreshCw } from 'l
 import type { TwoFaStatus } from '../../../shared/types.ts'
 import { api, errorText, setStepUpHandler } from '../lib/api.ts'
 import { download } from '../lib/util.ts'
+import { secondFactor, submitWhenFull } from '../lib/otp.ts'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { Badge, Button, Card, Field, Input, Modal, PasswordInput, Switch, toast } from './ui.tsx'
 
@@ -94,8 +95,7 @@ export function SecurityCard() {
   })
   const disable = () => run(async () => {
     if (step?.kind !== 'disable') return
-    const code = step.code.trim()
-    await api('/admin/2fa/disable', { body: { password: step.password, ...(/^\d[\d ]{5,6}$/.test(code) ? { code: code.replace(/\s+/g, '') } : { recoveryCode: code }) } })
+    await api('/admin/2fa/disable', { body: { password: step.password, ...secondFactor(step.code) } })
     toast(t('দুই-ধাপের যাচাই বন্ধ হয়েছে', 'Two-step verification is off'), 'info')
     close()
   })
@@ -107,7 +107,7 @@ export function SecurityCard() {
   const setRequired = (v: boolean) => run(async () => { await api('/admin/settings', { method: 'PUT', body: { requireAdmin2fa: v } }); changed() })
 
   const codeInput = (value: string, on: (v: string) => void, label = t('অ্যাপের ৬ অঙ্কের কোড', '6-digit app code')) => (
-    <Field label={label}>{(id) => <Input id={id} value={value} onChange={(e) => on(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={7} required autoFocus className="text-center font-mono text-lg tracking-[0.3em]" placeholder="123456" />}</Field>
+    <Field label={label}>{(id) => <Input id={id} value={value} onChange={(e) => { on(e.target.value); submitWhenFull(e, value) }} inputMode="numeric" autoComplete="one-time-code" maxLength={7} required autoFocus className="text-center font-mono text-lg tracking-[0.3em]" placeholder="123456" />}</Field>
   )
 
   return (
@@ -169,7 +169,7 @@ export function SecurityCard() {
               {step.kind === 'disable' && <>
                 <p className="text-sm text-slate-500">{t('বন্ধ করলে লগইনে শুধু পাসওয়ার্ড লাগবে, আর অন্য সব ডিভাইস থেকে লগ আউট হবে।', 'When off, logging in needs only the password, and every other device is logged out.')}</p>
                 <Field label={t('বর্তমান পাসওয়ার্ড', 'Current password')}>{(id) => <PasswordInput id={id} value={step.password} onChange={(e) => setStep({ ...step, password: e.target.value })} autoComplete="current-password" required autoFocus />}</Field>
-                <Field label={t('অ্যাপের কোড বা রিকভারি কোড', 'App code or recovery code')}>{(id) => <Input id={id} value={step.code} onChange={(e) => setStep({ ...step, code: e.target.value })} autoComplete="one-time-code" required className="font-mono" />}</Field>
+                <Field label={t('অ্যাপের কোড বা রিকভারি কোড', 'App code or recovery code')}>{(id) => <Input id={id} value={step.code} onChange={(e) => { setStep({ ...step, code: e.target.value }); submitWhenFull(e, step.code) }} autoComplete="one-time-code" required className="font-mono" />}</Field>
               </>}
               {step.kind === 'regen' && <>
                 <p className="text-sm text-slate-500">{t('নতুন ১০টি কোড বানালে আগের সব রিকভারি কোড বাতিল হবে।', 'Making 10 new codes cancels all the old recovery codes.')}</p>
@@ -227,7 +227,7 @@ export function StepUpPrompt() {
           ? t('একটি রিকভারি কোড দিন (এটি আর কাজ করবে না)।', 'Enter a recovery code (it will not work again).')
           : t('এই কাজটি সংবেদনশীল। Authenticator অ্যাপের ৬ অঙ্কের কোড দিন — পরের ১০ মিনিট আর চাওয়া হবে না।', 'This is a sensitive action. Enter the 6-digit code from the authenticator app — it will not be asked again for 10 minutes.')}</p>
         <Field label={recovery ? t('রিকভারি কোড', 'Recovery code') : t('৬ অঙ্কের কোড', '6-digit code')}>
-          {(id) => <Input id={id} value={code} onChange={(e) => setCode(e.target.value)} required autoFocus autoComplete="one-time-code" inputMode={recovery ? 'text' : 'numeric'} maxLength={recovery ? 11 : 7}
+          {(id) => <Input id={id} value={code} onChange={(e) => { setCode(e.target.value); if (!recovery) submitWhenFull(e, code) }} required autoFocus autoComplete="one-time-code" inputMode={recovery ? 'text' : 'numeric'} maxLength={recovery ? 11 : 7}
             className="text-center font-mono text-lg tracking-[0.3em]" placeholder={recovery ? 'XXXXX-XXXXX' : '123456'} />}
         </Field>
         <button type="button" onClick={() => { setRecovery(!recovery); setCode('') }} className="text-sm text-brand-600 hover:underline dark:text-brand-100">

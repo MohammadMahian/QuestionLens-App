@@ -67,13 +67,14 @@ const MIN = 60_000
 app.post('/api/login', rateLimit('login', { ip: [100, 15 * MIN] }))
 app.post('/api/login/2fa', rateLimit('login2fa', { ip: [20, 15 * MIN] }))
 app.post('/api/password/forgot', rateLimit('forgot', { ip: [20, 60 * MIN] }))
+app.post('/api/email/verify-link', rateLimit('emaillink', { ip: [30, 60 * MIN] }))
 app.post('/api/me/email/verify', rateLimit('emailcode', { ip: [60, 60 * MIN], user: [20, 60 * MIN] }))
 app.post('/api/feedback', rateLimit('feedback', { ip: [30, 60 * MIN], user: [10, 60 * MIN] }))
 app.post('/api/export/pdf', rateLimit('pdf', { ip: [120, 10 * MIN], user: [30, 10 * MIN] }))
 app.use('/api/images', rateLimit('images', { ip: [600, MIN], user: [200, MIN], methods: ['GET'] }))
 app.use('/api/admin/2fa', rateLimit('admin2fa', { ip: [30, 15 * MIN], user: [30, 15 * MIN] }))
 // A new teacher confirms their email first: until then only signing in/out and the code step work.
-const BEFORE_CHECK = /^\/api\/(setup|me|login|logout|signup|taxonomy|password\/(forgot|reset)|me\/email\/(send|verify))$/
+const BEFORE_CHECK = /^\/api\/(setup|me|login|logout|signup|taxonomy|password\/(forgot|reset)|me\/email\/(send|verify)|email\/verify-link)$/
 app.use('/api', (req, res, next) => {
   const u = req.user
   if (u && u.role !== 'admin' && u.email && !u.emailVerified && mailReady() && !BEFORE_CHECK.test(req.originalUrl.split('?')[0]))

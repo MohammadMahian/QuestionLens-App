@@ -194,6 +194,11 @@ db.exec(`CREATE TABLE IF NOT EXISTS avatars (
       expires_at INTEGER NOT NULL,
       tries INTEGER NOT NULL DEFAULT 0
     );`)
+  // a one-click "verify email" link in the same mail (only its sha256 is kept; it lasts longer than the code)
+  const ecols = new Set((db.prepare('PRAGMA table_info(email_codes)').all() as { name: string }[]).map((c) => c.name))
+  if (!ecols.has('link_hash')) db.exec('ALTER TABLE email_codes ADD COLUMN link_hash TEXT')
+  if (!ecols.has('link_expires_at')) db.exec('ALTER TABLE email_codes ADD COLUMN link_expires_at INTEGER NOT NULL DEFAULT 0')
+  db.exec('CREATE INDEX IF NOT EXISTS email_codes_link ON email_codes(link_hash)')
   // every TrxID ever sent stays here, even when the account or its history is deleted, so it cannot be used twice
   db.exec(`CREATE TABLE IF NOT EXISTS trx_used (trx_id TEXT PRIMARY KEY, user_id INTEGER, username TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
     INSERT OR IGNORE INTO trx_used(trx_id, user_id, username, created_at)
