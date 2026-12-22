@@ -161,11 +161,11 @@ ai.post('/run', requireUser, async (req, res) => {
     }
 
     const system = task === 'analyze' && asked?.photoMode === 'copy' ? copySystem() : buildSystem(task, ctx)
-    // Web facts: one grounded Gemini search, at most ~25 s. Any failure just means writing without them.
+    // Web facts: one grounded Gemini search (at most ~25 s), else Wikipedia. Any failure just means writing without them.
     // It is not an extra AI use: nothing is booked or counted for it.
     let sources: WebSource[] = []
     const key = look ? searchKey() : null
-    if (look && key) {
+    if (look) {
       send({ t: 'status', bn: 'ইন্টারনেট থেকে তথ্য খুঁজছে…', en: 'Looking up facts on the internet…' })
       const found = await research(key, look, { signal: controller.signal })
       if (controller.signal.aborted) throw new AiError('aborted', 'থামানো হয়েছে')
