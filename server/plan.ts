@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { db, getSetting, setSetting } from './db.ts'
 import { AiError } from './ai/providers.ts'
 import type { PlanKind, User } from '../shared/types.ts'
+import { CUSTOM_MAX_TAKA } from '../shared/credits.ts'
 
 export interface PlanRow { role: string; plan_kind: string; plan_until: number | null }
 
@@ -34,9 +35,16 @@ const DEFAULT_PACKAGES: Package[] = [
   { id: 'basic', name: 'বেসিক', ai: 10, images: 20, papers: 10, prices: noPrices() },
   { id: 'standard', name: 'স্ট্যান্ডার্ড', ai: 25, images: 50, papers: 30, prices: noPrices() },
 ]
-const DEFAULT_PACKS: CreditPack[] = [{ id: 'c80', credits: 80, price: '' }, { id: 'c200', credits: 200, price: '' }, { id: 'c500', credits: 500, price: '' }]
+// credits are sold by the taka: 1 taka = 1 credit = 1 AI use (the admin can change the rate)
+const DEFAULT_PACKS: CreditPack[] = [{ id: 'c99', credits: 99, price: '99' }, { id: 'c199', credits: 199, price: '199' }, { id: 'c499', credits: 499, price: '499' }]
 function fromSetting<T>(key: string, def: T): T {
   try { const v = getSetting(key); return v ? JSON.parse(v) as T : def } catch { return def }
+}
+// packs saved before credits were sold by the taka and never priced (so never on sale) become the new defaults;
+// a pack the admin has priced is left as it is
+{
+  const saved = fromSetting<CreditPack[] | null>('credit_packs', null)
+  if (Array.isArray(saved) && saved.length && saved.every((p) => !p?.price)) setSetting('credit_packs', JSON.stringify(DEFAULT_PACKS))
 }
 export const packages = () => fromSetting('packages', DEFAULT_PACKAGES)
 /** Packages taken off sale that teachers still hold: they keep working until they end. */
@@ -52,6 +60,16 @@ export function savePackages(list: Package[]) {
   setSetting('packages_retired', JSON.stringify(keep.filter((p) => !seen.has(p.id) && seen.add(p.id)).map((p) => ({ ...p, retired: true }))))
 }
 export const creditPacks = () => fromSetting('credit_packs', DEFAULT_PACKS)
+
+// a teacher's own amount: the credits are always worked out on the server, never taken from the browser
+export { CUSTOM_MAX_TAKA, takaToCredits } from '../shared/credits.ts'
+/** AI uses (credits) for each taka; the admin may set e.g. 0.5 or 2. */
+export function creditRate() {
+  const r = Number(asciiDigits(getSetting('credit_rate') ?? '').trim())
+  return r > 0 ? Math.min(100, r) : 1
+}
+/** The least a teacher may pay for credits of their own amount. */
+export const creditMinTaka = () => Math.min(CUSTOM_MAX_TAKA, Math.max(1, Math.floor(num('credit_min_taka', 30)) || 1))
 
 const int = (v: unknown, max: number) => Math.min(max, Math.max(0, Math.floor(Number(v)) || 0))
 /** Bangla digits typed on a Bangla keyboard count the same as 0-9. */
@@ -73,7 +91,8 @@ export function cleanPacks(v: unknown): CreditPack[] {
   if (!Array.isArray(v)) return creditPacks()
   const seen = new Set<string>()
   return v.slice(0, 6).map((p, i) => {
-    let id = slug(p?.id, i, 'c'); while (seen.has(id)) id += 'x'; seen.add(id)
+    // 'custom' is kept for the teacher's own amount
+    let id = slug(p?.id, i, 'c'); while (seen.has(id) || id === 'custom') id += 'x'; seen.add(id)
     return { id, credits: Math.max(1, int(p?.credits, 100000)), price: price(p?.price) }
   })
 }
@@ -156,17 +175,20 @@ export function checkAiLimits(user: User, job: string, pages: number, jobPages =
  */
 export function reserveAi(user: User, task: string, job: string, pages: number, questions = 0) {
   let cost = 0
+  const isNew = !job || !jobOpen(user.id, job, task, questions)
   if (user.plan === 'free') {
     const lim = limitsFor(user.id), used = usedToday(user.id)
-    const isNew = !job || !jobOpen(user.id, job, task, questions)
     cost = (isNew && used.ai >= lim.aiPerDay ? 1 : 0) + Math.max(0, Math.min(pages, used.images + pages - lim.imagesPerDay))
     if (cost && db.prepare('UPDATE users SET credits = credits - ? WHERE id = ? AND credits >= ?').run(cost, user.id, cost).changes !== 1)
       throw new AiError('plan_limit', 'ক্রেডিট যথেষ্ট নেই। সাবস্ক্রিপশন পাতা থেকে ক্রেডিট নিন।')
   }
-  const id = Number(db.prepare('INSERT INTO ai_usage(user_id, provider_id, task, ok, created_at, job, images, questions) VALUES(?, NULL, ?, 2, ?, ?, ?, ?)')
-    .run(user.id, task, Date.now(), job || null, pages, questions).lastInsertRowid)
+  // the run id names one AI use (all calls of one job share it); questions carry it, so sharing them can be rewarded
+  const prev = isNew ? undefined : db.prepare('SELECT run FROM ai_usage WHERE user_id = ? AND job = ? AND run IS NOT NULL ORDER BY id LIMIT 1').get(user.id, job) as { run: string } | undefined
+  const run = prev?.run ?? randomBytes(12).toString('hex')
+  const id = Number(db.prepare('INSERT INTO ai_usage(user_id, provider_id, task, ok, created_at, job, images, questions, run) VALUES(?, NULL, ?, 2, ?, ?, ?, ?, ?)')
+    .run(user.id, task, Date.now(), job || null, pages, questions, run).lastInsertRowid)
   return {
-    id, cost,
+    id, cost, run,
     release() {
       db.prepare('DELETE FROM ai_usage WHERE id = ? AND ok = 2').run(id)
       if (cost) db.prepare('UPDATE users SET credits = credits + ? WHERE id = ?').run(cost, user.id)
@@ -219,4 +241,34 @@ export function extendPlan(userId: number, months: number) {
   if (!u || u.plan_kind === 'unlimited') return
   const from = Math.max(Date.now(), u.plan_kind === 'paid' ? u.plan_until ?? 0 : 0)
   db.prepare("UPDATE users SET plan_kind = 'paid', plan_until = ? WHERE id = ?").run(addMonths(from, months), userId)
+}
+
+// ---------- share reward ----------
+/** Sharing the questions of this many different AI uses earns 1 credit. */
+export const SHARE_RUNS_PER_CREDIT = 5
+const shareRuns = (userId: number) => (db.prepare('SELECT COUNT(*) n FROM share_rewards WHERE user_id = ?').get(userId) as { n: number }).n
+/**
+ * Counts the AI uses whose questions this teacher has shared, and adds 1 credit for every 5.
+ * Only real uses count: the run id on a shared question must be one the server gave this same teacher for a
+ * question-making call that finished. A use counts once, for ever (also after unshare, delete or sharing again).
+ * Admins are left out. Returns the credits added now.
+ */
+export function rewardSharedRuns(userId: number): number {
+  const u = db.prepare('SELECT role, share_credited FROM users WHERE id = ?').get(userId) as { role: string; share_credited: number } | undefined
+  if (!u || u.role === 'admin') return 0
+  db.prepare(`INSERT OR IGNORE INTO share_rewards(user_id, run_id, created_at)
+    SELECT DISTINCT q.owner_id, a.run, ? FROM questions q
+    JOIN ai_usage a ON a.run = json_extract(q.data, '$.aiRun') AND a.user_id = q.owner_id AND a.ok = 1 AND a.task IN ('generate', 'analyze', 'extract')
+    WHERE q.owner_id = ? AND q.shared = 1 AND json_extract(q.data, '$.aiRun') IS NOT NULL`).run(Date.now(), userId)
+  const due = Math.floor(shareRuns(userId) / SHARE_RUNS_PER_CREDIT) - u.share_credited
+  if (due <= 0) return 0
+  // the guard on share_credited keeps two saves at once from paying the same credit twice
+  const r = db.prepare('UPDATE users SET credits = credits + ?, share_credited = share_credited + ? WHERE id = ? AND share_credited = ?').run(due, due, userId, u.share_credited)
+  return r.changes ? due : 0
+}
+/** How far the teacher is from the next share credit. */
+export function shareProgress(userId: number) {
+  const runs = shareRuns(userId)
+  const earned = (db.prepare('SELECT share_credited n FROM users WHERE id = ?').get(userId) as { n: number } | undefined)?.n ?? 0
+  return { runs, earned, perCredit: SHARE_RUNS_PER_CREDIT, toNext: SHARE_RUNS_PER_CREDIT - (runs % SHARE_RUNS_PER_CREDIT) }
 }

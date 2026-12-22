@@ -6,8 +6,9 @@ import { callAi, listModels, AiError, redactSecrets } from '../ai/providers.ts'
 import { PROVIDER_CATEGORIES } from '../../shared/types.ts'
 import type { ProviderInfo, MemoryRule, MemoryExample, MemoryCorrection, Question } from '../../shared/types.ts'
 import { modelReport } from '../ai/health.ts'
-import { extendPlan, extendPackage, addCredits, packages, retiredPackages, creditPacks, cleanPackages, cleanPacks, savePackages, startOfDay, asciiDigits, PLAN_MONTHS } from '../plan.ts'
+import { extendPlan, extendPackage, addCredits, packages, retiredPackages, creditPacks, cleanPackages, cleanPacks, savePackages, startOfDay, asciiDigits, PLAN_MONTHS, creditRate, creditMinTaka, CUSTOM_MAX_TAKA } from '../plan.ts'
 import { mailReady, sendMail, testMail } from '../mail.ts'
+import { greetApproved } from '../notices.ts'
 
 export const admin = Router()
 admin.use(requireUser, requireAdmin)
@@ -420,6 +421,9 @@ admin.put('/settings', (req, res) => {
     if (b[k] !== undefined) setSetting(k, String(Math.max(0, Math.floor(Number(b[k])) || 0)))
   if (b.packages !== undefined) savePackages(cleanPackages(b.packages))
   if (b.credit_packs !== undefined) setSetting('credit_packs', JSON.stringify(cleanPacks(b.credit_packs)))
+  // credits by the taka: AI uses for each taka (0.01 to 100), and the least a teacher may pay for their own amount
+  if (b.credit_rate !== undefined) { const r = Number(asciiDigits(b.credit_rate).trim()); if (r > 0) setSetting('credit_rate', String(Math.min(100, Math.round(r * 100) / 100) || 0.01)) }
+  if (b.credit_min_taka !== undefined) setSetting('credit_min_taka', String(Math.min(CUSTOM_MAX_TAKA, Math.max(1, Math.floor(Number(asciiDigits(b.credit_min_taka).replace(/[^0-9]/g, ''))) || 1))))
   for (const m of PLAN_MONTHS) if (b[`price_${m}`] !== undefined) setSetting(`price_${m}`, asciiDigits(b[`price_${m}`]).replace(/[^0-9]/g, '').slice(0, 7))
   for (const k of ['pay_bkash', 'pay_nagad', 'pay_upay', 'pay_note', 'site_url', 'mail_from'] as const)
     if (b[k] !== undefined) setSetting(k, String(b[k]).trim().slice(0, k === 'pay_note' ? 500 : 120))
@@ -441,7 +445,7 @@ admin.get('/plan-settings', (_req, res) => {
     signupOpen: g('signup_open', '1') !== '0',
     free_ai_per_day: g('free_ai_per_day', '3'), free_images_per_day: g('free_images_per_day', '5'), free_papers: g('free_papers', '1'),
     ...Object.fromEntries(PLAN_MONTHS.map((m) => [`price_${m}`, g(`price_${m}`)])),
-    packages: packages(), credit_packs: creditPacks(),
+    packages: packages(), credit_packs: creditPacks(), credit_rate: String(creditRate()), credit_min_taka: String(creditMinTaka()),
     pay_bkash: g('pay_bkash'), pay_nagad: g('pay_nagad'), pay_upay: g('pay_upay'), pay_note: g('pay_note'),
     site_url: g('site_url'), mail_from: g('mail_from'), mail_user: g('mail_user'), mailPassSet: !!getSetting('mail_pass'), mailReady: mailReady(),
   })
@@ -483,5 +487,7 @@ admin.post('/subscriptions/:id', (req, res) => {
     }
     db.exec('COMMIT')
   } catch (e) { db.exec('ROLLBACK'); throw e }
+  // the teacher gets a thank-you notice on the site and by email; it never holds up or fails the approval
+  if (action === 'approve') greetApproved(id)
   res.json({ ok: true })
 })

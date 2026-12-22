@@ -21,6 +21,10 @@ export interface PlanInfo {
   creditPacks: { id: string; credits: number; price: string }[]
   credits: number
   package: { id: string; name: string; until: number } | null
+  /** credits by the taka: AI uses for each taka, and the least and most for an amount of the teacher's own */
+  creditRate?: number; creditMin?: number; creditMax?: number
+  /** share reward: AI uses whose questions were shared, credits earned, and uses left to the next credit (null for admins) */
+  share?: { runs: number; earned: number; perCredit: number; toNext: number } | null
   requests: { id: number; kind: string; itemName: string; credits: number; months: number; amount: string; method: string; trxId: string; status: string; note: string; createdAt: number }[]
 }
 
@@ -178,6 +182,7 @@ export function PlanCard({ plan, reload, noBuy = false }: { plan: PlanInfo; relo
             <LimitRequest sent={plan.limitRequest} onSent={reload} />
           </div>
         )}
+        {plan.share && <ShareReward share={plan.share} />}
         {pending && <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">{t('আপনার পেমেন্ট যাচাই হচ্ছে। অ্যাডমিন অনুমোদন দিলেই চালু হবে।', 'Your payment is being checked. It starts once the admin approves it.')}</p>}
         {plan.requests.length > 0 && (
           <details className="text-sm">
@@ -198,6 +203,25 @@ export function PlanCard({ plan, reload, noBuy = false }: { plan: PlanInfo; relo
       </div>
       <BuyModal open={buy} onClose={() => setBuy(false)} plan={plan} onDone={() => { setBuy(false); reload() }} />
     </Card>
+  )
+}
+
+/** Share reward: questions from 5 different AI uses shared = 1 credit. One step per AI use counted so far. */
+function ShareReward({ share }: { share: NonNullable<PlanInfo['share']> }) {
+  const t = useT()
+  const done = share.perCredit - share.toNext
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-slate-200 px-4 py-3 dark:border-slate-800">
+      <Share2 className="size-4.5 shrink-0 text-brand-600" />
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-medium">{t(`আরও ${uiNum(share.toNext)} বার AI-এর প্রশ্ন শেয়ার করলে ১ ক্রেডিট`, `Share questions from ${share.toNext} more AI use${share.toNext > 1 ? 's' : ''} to earn 1 credit`)}</p>
+        <p className="text-xs text-slate-500">{t(`প্রতি ${uiNum(share.perCredit)}টি আলাদা AI ব্যবহারের প্রশ্ন শেয়ার = ১ ক্রেডিট (১ বার AI)। একবারে বানানো সব প্রশ্ন মিলে ১ বার ধরা হয়।`, `Questions from ${share.perCredit} different AI uses shared = 1 credit (1 AI use). All questions from one AI use count once.`)}
+          {share.earned > 0 && t(` এ পর্যন্ত পেয়েছেন ${uiNum(share.earned)} ক্রেডিট।`, ` Earned so far: ${share.earned}.`)}</p>
+      </div>
+      <div className="flex gap-1" aria-label={t(`${uiNum(done)} / ${uiNum(share.perCredit)}`, `${done} of ${share.perCredit}`)}>
+        {Array.from({ length: share.perCredit }, (_, i) => <span key={i} className={cx('h-2 w-5 rounded-full', i < done ? 'bg-brand-500' : 'bg-slate-200 dark:bg-slate-700')} />)}
+      </div>
+    </div>
   )
 }
 
@@ -227,7 +251,7 @@ function LimitRequest({ sent, onSent }: { sent: PlanInfo['limitRequest']; onSent
 }
 
 /** What a teacher can buy: unlimited, a limit package (by months) or a credit pack (one price). */
-export interface Offer { kind: 'unlimited' | 'package' | 'credits'; item?: string; title: string; options: { value: string; label: string; price: string }[]; /** the plan length picked on the page */ initial?: string }
+export interface Offer { kind: 'unlimited' | 'package' | 'credits'; item?: string; /** taka for an amount of the teacher's own (item 'custom') */ amount?: string; title: string; options: { value: string; label: string; price: string }[]; /** the plan length picked on the page */ initial?: string }
 export const unlimitedOffer = (plan: PlanInfo, t: (bn: string, en: string) => string): Offer => ({
   kind: 'unlimited', title: t('আনলিমিটেড সাবস্ক্রিপশন', 'Unlimited subscription'),
   options: (['1', '6', '12'] as const).map((m) => ({ value: m, label: t(`${uiNum(m)} মাস`, `${m} mo`), price: plan.prices[m] })),
@@ -254,7 +278,7 @@ export function BuyModal({ open, onClose, plan, offer: given, onDone }: { open: 
     if (!method) return toast(t('কোন মাধ্যমে টাকা পাঠাবেন বাছাই করুন', 'Pick how you will pay'), 'error')
     setBusy(true)
     try {
-      await api('/me/subscribe', { body: { kind: offer.kind, item: offer.item, months: Number(months), method, sender, trxId: trx } })
+      await api('/me/subscribe', { body: { kind: offer.kind, item: offer.item, amount: offer.amount, months: Number(months), method, sender, trxId: trx } })
       setSender(''); setTrx('')
       toast(t('পেমেন্টের তথ্য জমা হয়েছে — অ্যাডমিন যাচাই করে অনুমোদন দেবেন', 'Payment sent for checking — the admin will approve it'))
       onDone()

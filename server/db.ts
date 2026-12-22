@@ -7,6 +7,8 @@ if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true })
 
 export const db = new DatabaseSync(file)
 db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
+// another process holding the file for a moment (a backup, a second server) makes a write wait up to 5 s instead of failing
+db.exec('PRAGMA busy_timeout = 5000;')
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS users (
@@ -245,6 +247,19 @@ db.exec(`CREATE TABLE IF NOT EXISTS avatars (
   const pcols = new Set((db.prepare('PRAGMA table_info(providers)').all() as { name: string }[]).map((c) => c.name))
   if (!pcols.has('tier')) db.exec(`ALTER TABLE providers ADD COLUMN tier TEXT NOT NULL DEFAULT 'free';
       ALTER TABLE providers ADD COLUMN category TEXT NOT NULL DEFAULT 'text';`)
+  // share reward: each AI use gets a run id the server keeps; sharing the questions of 5 different uses earns 1 credit.
+  // share_rewards holds every use that was counted, for ever, so the same use never counts twice.
+  const ucols5 = new Set((db.prepare('PRAGMA table_info(ai_usage)').all() as { name: string }[]).map((c) => c.name))
+  if (!ucols5.has('run')) db.exec('ALTER TABLE ai_usage ADD COLUMN run TEXT')
+  const ucols6 = new Set((db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name))
+  if (!ucols6.has('share_credited')) db.exec('ALTER TABLE users ADD COLUMN share_credited INTEGER NOT NULL DEFAULT 0')
+  db.exec(`CREATE TABLE IF NOT EXISTS share_rewards (
+      user_id INTEGER NOT NULL,
+      run_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, run_id)
+    );
+    CREATE INDEX IF NOT EXISTS ai_usage_run ON ai_usage(run);`)
   // indexes for the lists and checks that run often
   db.exec(`CREATE INDEX IF NOT EXISTS ai_usage_provider_time ON ai_usage(provider_id, created_at);
     CREATE INDEX IF NOT EXISTS papers_owner ON papers(owner_id);
@@ -252,6 +267,16 @@ db.exec(`CREATE TABLE IF NOT EXISTS avatars (
     CREATE INDEX IF NOT EXISTS subscriptions_trx ON subscriptions(trx_id);
     CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS questions_shared ON questions(shared, updated_at);`)
+  // one-time notices for a teacher (e.g. "your payment is approved"), shown once on the site
+  db.exec(`CREATE TABLE IF NOT EXISTS user_notices (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      data TEXT NOT NULL DEFAULT '{}',
+      created_at INTEGER NOT NULL,
+      seen_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS user_notices_user ON user_notices(user_id, seen_at);`)
 }
 
 // Madrasa subjects (added after first release): insert the ones that are missing.

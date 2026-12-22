@@ -10,6 +10,7 @@ import { ai } from './routes/ai.ts'
 import { admin } from './routes/admin.ts'
 import { feedback } from './routes/feedback.ts'
 import { exportRoute } from './routes/export.ts'
+import { images } from './routes/images.ts'
 import { mailReady } from './mail.ts'
 
 seedDefaults()
@@ -74,10 +75,15 @@ app.use('/api', core)
 app.use('/api/ai', ai)
 app.use('/api/admin', admin)
 app.use('/api/feedback', feedback)
+app.use('/api/images', images)
 app.use('/api', (_req, res) => { res.status(404).json({ error: 'not_found' }) })
 
 if (existsSync(dist)) {
-  app.use(express.static(dist, { index: false, maxAge: '1h' }))
+  // files under /assets carry a content hash in their name, so a browser may keep them for a year;
+  // everything else (icons, fonts, OCR data) is checked again after an hour
+  app.use(express.static(dist, { index: false, maxAge: '1h', setHeaders: (res, path) => {
+    if (/[\\/]assets[\\/]/.test(path)) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
+  } }))
   // SPA fallback for page routes only: a missing file (old /assets chunk, .js, .wasm…) must 404, not get index.html
   // Admin panel lives at /admin; a trailing slash would break the page's relative asset paths.
   app.get(/^\/admin\/+$/, (_req, res) => { res.redirect(301, '/admin') })
@@ -94,4 +100,10 @@ app.use((err: Error & { status?: number; type?: string }, _req: express.Request,
 const port = Number(process.env.PORT ?? 8787)
 setInterval(housekeeping, 10 * 60_000).unref()
 housekeeping()
-app.listen(port, () => console.log(`QuestionLens server: http://localhost:${port}`))
+// A promise nobody waited on must not take the whole site down for every teacher: log it and keep serving.
+process.on('unhandledRejection', (e) => console.error('unhandled rejection:', e))
+// backlog: room for many visitors arriving in the same instant (the default 511 refused some at 1000 at once).
+// keepAlive above a proxy's own idle timeout (nginx 60 s) so the proxy never reuses a socket we just closed.
+const server = app.listen({ port, backlog: 4096 }, () => console.log(`QuestionLens server: http://localhost:${port}`))
+server.keepAliveTimeout = 65_000
+server.headersTimeout = 66_000

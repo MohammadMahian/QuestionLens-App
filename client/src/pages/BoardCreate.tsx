@@ -151,7 +151,7 @@ export function BoardCreate() {
 
   return (
     <div className="grid gap-5 lg:grid-cols-[440px_minmax(0,1fr)]">
-      <Card className="lg:sticky lg:top-20 lg:self-start">
+      <Card className="lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:self-start lg:overflow-y-auto">
         <div className="space-y-4 p-4">
           <Field label={t('প্যাটার্ন', 'Pattern')}>{(id) => (
             <Select id={id} value={s.patternId} onChange={(e) => pick(e.target.value)}>

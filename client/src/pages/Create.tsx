@@ -167,15 +167,19 @@ function SingleCreate() {
   const parts = req.parts ?? []
   const sumOf = (k: 'easy' | 'medium' | 'hard') => parts.reduce((a, p) => a + p.counts[k], 0)
   const total = sumOf('easy') + sumOf('medium') + sumOf('hard')
+  // photo mode "copy exactly": the pages decide the kinds and the counts
+  const copy = s.mode === 'analyze' && req.photoMode === 'copy'
   /** what goes to the AI: every chosen kind with its counts; type and counts follow from them */
-  const fullReq = (): GenerateRequest => ({ ...req, type: STYLE_BY_ID.get(parts.find((p) => p.counts.easy + p.counts.medium + p.counts.hard)?.style ?? '')?.base ?? req.type,
-    counts: { easy: sumOf('easy'), medium: sumOf('medium'), hard: sumOf('hard') }, parts: parts.filter((p) => p.counts.easy + p.counts.medium + p.counts.hard > 0) })
+  const fullReq = (): GenerateRequest => copy
+    ? { ...req, counts: { easy: 0, medium: 0, hard: 0 }, parts: [], photoMode: 'copy' }
+    : { ...req, photoMode: undefined, type: STYLE_BY_ID.get(parts.find((p) => p.counts.easy + p.counts.medium + p.counts.hard)?.style ?? '')?.base ?? req.type,
+      counts: { easy: sumOf('easy'), medium: sumOf('medium'), hard: sumOf('hard') }, parts: parts.filter((p) => p.counts.easy + p.counts.medium + p.counts.hard > 0) }
   const chapters = tax.filter((x) => x.kind === 'chapter' && tax.find((y) => y.id === x.parentId)?.name === req.subject)
 
   const run = async () => {
-    if (!parts.length) return toast(t('অন্তত একটি প্রশ্নের ধরন বাছুন', 'Choose at least one question type'), 'error')
-    if (!total) return toast(t('অন্তত একটি প্রশ্নের সংখ্যা দিন', 'Set at least one question count'), 'error')
-    if (total > 40) return toast(t('একবারে সর্বোচ্চ ৪০টি প্রশ্ন বানানো যাবে', 'At most 40 questions at a time'), 'error')
+    if (!copy && !parts.length) return toast(t('অন্তত একটি প্রশ্নের ধরন বাছুন', 'Choose at least one question type'), 'error')
+    if (!copy && !total) return toast(t('অন্তত একটি প্রশ্নের সংখ্যা দিন', 'Set at least one question count'), 'error')
+    if (!copy && total > 40) return toast(t('একবারে সর্বোচ্চ ৪০টি প্রশ্ন বানানো যাবে', 'At most 40 questions at a time'), 'error')
     if (s.mode === 'analyze' && !pages.length && !docs.length) return toast(t('গাইড বা বইয়ের পাতার ছবি বা ফাইল দিন', 'Add photos or files of guide or book pages'), 'error')
     if (s.mode === 'analyze' && providers.some((p) => p.vision)) return runSplit()
     setBusy(true)
@@ -183,7 +187,7 @@ function SingleCreate() {
     const analyze = s.mode === 'analyze'
     pc.start([
       ...(analyze ? [{ id: 'read', label: t(`${uiNum(pages.length)}টি পাতার লেখা পড়া`, `Reading ${pages.length} page(s)`) }, { id: 'prep', label: t('ছবি AI-এর জন্য প্রস্তুত করা', 'Preparing images for the AI') }] : []),
-      { id: 'ai', label: t('AI প্রশ্ন বানাচ্ছে', 'The AI is writing questions') },
+      { id: 'ai', label: copy ? t('AI প্রশ্নগুলো হুবহু তুলছে', 'The AI is copying the questions') : t('AI প্রশ্ন বানাচ্ছে', 'The AI is writing questions') },
       { id: 'arrange', label: t('প্রশ্ন সাজানো ও যাচাই', 'Arranging and checking questions') },
     ])
     let ok = false
@@ -211,8 +215,9 @@ function SingleCreate() {
       pc.step('ai', 'active', t('AI-এর সাথে সংযোগ হচ্ছে…', 'Connecting to the AI…'))
       const { result, provider } = await runAi({ task: analyze ? 'analyze' : 'generate', request: fullReq(), images, pageText, providerId: s.providerId, job: uid(), pages: analyze ? pages.length : 0 }, abort.current.signal, pc.onAi)
       pc.step('arrange', 'active')
-      const qs = aiToQuestions(result, { className: req.className, subject: req.subject, chapter: req.chapter }, { markAi: true, source: `AI: ${provider.name}` })
-      qs.sort((a, b) => ORDER[a.meta.difficulty] - ORDER[b.meta.difficulty])
+      const qs = aiToQuestions(result, { className: req.className, subject: req.subject, chapter: req.chapter }, { markAi: true, source: `AI: ${provider.name}`, exact: copy })
+      // copied questions keep the order of the pages
+      if (!copy) qs.sort((a, b) => ORDER[a.meta.difficulty] - ORDER[b.meta.difficulty])
       pc.step('arrange', 'done', t(`${uiNum(qs.length)}টি প্রশ্ন তৈরি`, `${qs.length} questions ready`))
       ok = true
       s.set({ results: [...qs, ...s.results] })
@@ -253,8 +258,9 @@ function SingleCreate() {
     let text = docs.length ? docText() : ''
     let nText = text ? 1 : 0
     let nImg = pages.length ? Math.max(Math.min(PARALLEL, pages.length), Math.ceil(pages.length / 8)) : 0
-    nImg = Math.min(nImg, Math.max(pages.length ? 1 : 0, total - nText))
-    if (nImg && nText && nImg + nText > total) nText = 0 // too few questions to split: the text rides with the pictures
+    // copying has no counts to share out: every part copies what is on its own pages
+    if (!copy) nImg = Math.min(nImg, Math.max(pages.length ? 1 : 0, total - nText))
+    if (!copy && nImg && nText && nImg + nText > total) nText = 0 // too few questions to split: the text rides with the pictures
     const n = nImg + nText
     const chunks: { id: string; pages: typeof pages; from: number; to: number; text: string; counts: GenerateRequest['counts']; kinds: NonNullable<GenerateRequest['parts']> }[] = Array.from({ length: nImg }, (_, i) => {
       const from = Math.floor((i * pages.length) / nImg), to = Math.floor(((i + 1) * pages.length) / nImg)
@@ -264,18 +270,22 @@ function SingleCreate() {
     else if (text) { chunks[0].text = text; text = '' }
     // deal the questions out one by one so every part gets a fair share of each difficulty
     let deal = 0
-    for (const p of parts) for (const d of ['easy', 'medium', 'hard'] as const) for (let k = 0; k < p.counts[d]; k++) {
+    if (!copy) for (const p of parts) for (const d of ['easy', 'medium', 'hard'] as const) for (let k = 0; k < p.counts[d]; k++) {
       const c = chunks[deal++ % n]
       c.counts[d]++
       let kind = c.kinds.find((x) => x.style === p.style)
       if (!kind) c.kinds.push(kind = { style: p.style, counts: { easy: 0, medium: 0, hard: 0 } })
       kind.counts[d]++
     }
-    const parts2 = chunks.filter((c) => c.counts.easy + c.counts.medium + c.counts.hard > 0)
+    const parts2 = copy ? chunks : chunks.filter((c) => c.counts.easy + c.counts.medium + c.counts.hard > 0)
     const pageRange = (p: (typeof parts2)[number]): string => (p.to - p.from > 1 ? `${uiNum(p.from + 1)}–${uiNum(p.to)}` : uiNum(p.from + 1))
     const partTotal = (p: (typeof parts2)[number]) => p.counts.easy + p.counts.medium + p.counts.hard
     pc.start([
-      ...parts2.map((p, i) => ({ id: p.id, label: !p.pages.length
+      ...parts2.map((p, i) => ({ id: p.id, label: copy
+        ? (!p.pages.length ? t(`লেখার ফাইল (${uiNum(docs.length)}টি): হুবহু তোলা`, `Text files (${docs.length}): copying`)
+          : n > 1 ? t(`অংশ ${uiNum(i + 1)} (পাতা ${pageRange(p)}): হুবহু তোলা`, `Part ${i + 1} (page ${p.from + 1}${p.to - p.from > 1 ? `–${p.to}` : ''}): copying`)
+          : t('AI পাতার প্রশ্নগুলো হুবহু তুলছে', 'The AI copies the questions on the pages'))
+        : !p.pages.length
         ? t(`লেখার ফাইল (${uiNum(docs.length)}টি): ${uiNum(partTotal(p))}টি প্রশ্ন`, `Text files (${docs.length}): ${partTotal(p)} questions`)
         : n > 1
         ? t(`অংশ ${uiNum(i + 1)} (পাতা ${pageRange(p)}): ${uiNum(partTotal(p))}টি প্রশ্ন`, `Part ${i + 1} (page ${p.from + 1}${p.to - p.from > 1 ? `–${p.to}` : ''}): ${partTotal(p)} questions`)
@@ -289,8 +299,8 @@ function SingleCreate() {
         pc.step(p.id, 'active', p.pages.length ? t('ছবি প্রস্তুত হচ্ছে…', 'Preparing the images…') : undefined)
         const images = await Promise.all(p.pages.map(async (pg) => canvasToDataUrl(await prepareImage(pg.file, { rotation: 0, crop: null, enhance: false, maxSide: 1600 }), 0.8)))
         if (signal.aborted) throw new DOMException('stopped', 'AbortError')
-        const { result, provider } = await runAiLane({ task: 'analyze', request: { ...fullReq(), counts: p.counts, parts: p.kinds }, images, ...(p.text ? { pageText: p.text } : {}), job, jobPages: pages.length }, ids, laneOf(w, ids), signal, pc.onAiFor(p.id), 45_000)
-        return aiToQuestions(result, { className: req.className, subject: req.subject, chapter: req.chapter }, { markAi: true, source: `AI: ${provider.name}` })
+        const { result, provider } = await runAiLane({ task: 'analyze', request: copy ? fullReq() : { ...fullReq(), counts: p.counts, parts: p.kinds }, images, ...(p.text ? { pageText: p.text } : {}), job, jobPages: pages.length }, ids, laneOf(w, ids), signal, pc.onAiFor(p.id), 45_000)
+        return aiToQuestions(result, { className: req.className, subject: req.subject, chapter: req.chapter }, { markAi: true, source: `AI: ${provider.name}`, exact: copy })
       })
       if (signal.aborted) throw new DOMException('stopped', 'AbortError')
       const failed = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[]
@@ -298,7 +308,7 @@ function SingleCreate() {
       if (failed.length === results.length) throw failed[0].reason
       pc.step('arrange', 'active')
       const qs = results.flatMap((r) => (r.status === 'fulfilled' ? r.value : []))
-      qs.sort((a, b) => ORDER[a.meta.difficulty] - ORDER[b.meta.difficulty])
+      if (!copy) qs.sort((a, b) => ORDER[a.meta.difficulty] - ORDER[b.meta.difficulty])
       pc.step('arrange', 'done', t(`${uiNum(qs.length)}টি প্রশ্ন তৈরি`, `${qs.length} questions ready`))
       ok = !failed.length
       s.set({ results: [...qs, ...s.results] })
@@ -359,7 +369,7 @@ function SingleCreate() {
   return (
     <div className="space-y-5">
       <div className="grid gap-5 lg:grid-cols-[400px_minmax(0,1fr)]">
-        <Card className="lg:sticky lg:top-20 lg:self-start">
+        <Card className="lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:self-start lg:overflow-y-auto">
           <div className="space-y-4 p-4">
             <Segmented label={t('তৈরির ধরন', 'Mode')} value={s.mode} onChange={(mode) => s.set({ mode })} options={[
               { value: 'topic', label: <span className="flex items-center gap-1.5"><BookOpenText className="size-4" />{t('বিষয় থেকে', 'From topic')}</span> },
@@ -368,7 +378,25 @@ function SingleCreate() {
 
             {s.mode === 'analyze' && (
               <div className="space-y-2">
-                <p className="text-sm text-slate-500">{t('গাইড বা বইয়ের পাতার ছবি, PDF, Word, PowerPoint বা লেখার ফাইল দিন (সর্বোচ্চ ৫০ পাতা)। AI বিষয়বস্তু ও স্টাইল বুঝে নতুন প্রশ্ন বানাবে — হুবহু কপি করবে না।', 'Add photos, PDF, Word, PowerPoint or text files of guide or book pages (up to 50 pages). The AI learns the content and style and writes new questions — it does not copy them.')}</p>
+                <div role="radiogroup" aria-label={t('ছবি দিয়ে কী করবে', 'What to do with the photos')} className="grid grid-cols-2 gap-2">
+                  {([
+                    ['new', t('নতুন প্রশ্ন বানাও', 'Write new questions'), t('একই বিষয় ও স্টাইলে নতুন প্রশ্ন', 'New ones in the same style')],
+                    ['copy', t('হুবহু তুলে দাও', 'Copy exactly'), t('ছবির প্রশ্ন যেমন আছে তেমন', 'The questions as printed')],
+                  ] as const).map(([v, title, sub]) => {
+                    const on = (req.photoMode ?? 'new') === v
+                    return (
+                      <button key={v} type="button" role="radio" aria-checked={on} onClick={() => setReq({ photoMode: v })}
+                        className={cx('rounded-xl border px-3 py-2 text-left transition-colors',
+                          on ? 'border-brand-500 bg-brand-50 ring-1 ring-brand-500 dark:bg-brand-500/15' : 'border-slate-200 hover:border-slate-300 dark:border-slate-700 dark:hover:border-slate-600')}>
+                        <span className={cx('block text-sm font-semibold', on && 'text-brand-700 dark:text-brand-100')}>{title}</span>
+                        <span className="block text-xs text-slate-500">{sub}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+                <p className="text-sm text-slate-500">{copy
+                  ? t('গাইড বা বইয়ের পাতার ছবি, PDF, Word, PowerPoint বা লেখার ফাইল দিন (সর্বোচ্চ ৫০ পাতা)। AI পাতার প্রশ্নগুলো হুবহু তুলে দেবে — একই ক্রম, নম্বর ও অপশন; নতুন প্রশ্ন বানাবে না।', 'Add photos, PDF, Word, PowerPoint or text files of guide or book pages (up to 50 pages). The AI copies the questions exactly — same order, marks and options; it writes no new ones.')
+                  : t('গাইড বা বইয়ের পাতার ছবি, PDF, Word, PowerPoint বা লেখার ফাইল দিন (সর্বোচ্চ ৫০ পাতা)। AI বিষয়বস্তু ও স্টাইল বুঝে নতুন প্রশ্ন বানাবে। পাতার প্রশ্ন হুবহু চাইলে "হুবহু তুলে দাও" বাছুন।', 'Add photos, PDF, Word, PowerPoint or text files of guide or book pages (up to 50 pages). The AI learns the content and style and writes new questions. To get the printed questions as they are, choose "Copy exactly".')}</p>
                 <div className="grid grid-cols-4 gap-2">
                   {pages.map((p) => (
                     <div key={p.id} className="group relative aspect-[3/4] overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700">
@@ -413,7 +441,9 @@ function SingleCreate() {
             <Field label={t('অধ্যায় / টপিক', 'Chapter / topic')}>{(id) => (
               <><Input id={id} list="create-ch" value={req.chapter} onChange={(e) => setReq({ chapter: e.target.value })} placeholder={t('যেমন: বীজগাণিতিক রাশি', 'e.g. Algebraic expressions')} />
                 <datalist id="create-ch">{chapters.map((c) => <option key={c.id} value={c.name} />)}</datalist></>)}</Field>
-            <KindPicker parts={parts} subject={req.subject} onChange={(p) => setReq({ parts: p })} />
+            {copy
+              ? <p className="rounded-xl border border-dashed border-slate-300 px-3 py-2.5 text-sm text-slate-500 dark:border-slate-700">{t('হুবহু তোলার সময় প্রশ্নের ধরন ও সংখ্যা পাতা থেকেই নেওয়া হবে — পাতায় যত প্রশ্ন আছে সবই আসবে। কিছু বাদ দিতে চাইলে নিচে নির্দেশনায় লিখুন।', 'When copying, the kinds and counts come from the pages — every question on them is taken. To leave some out, say so in the instructions below.')}</p>
+              : <KindPicker parts={parts} subject={req.subject} onChange={(p) => setReq({ parts: p })} />}
             <Field label={t('অতিরিক্ত নির্দেশনা', 'Extra instructions')}>{(id) => (
               <Textarea id={id} value={req.notes} onChange={(e) => setReq({ notes: e.target.value })} placeholder={t('যেমন: উদ্দীপকে গ্রামের প্রেক্ষাপট দাও', 'e.g. Use a village setting in the stimulus')} />)}</Field>
             {providers.length > 1 && (
@@ -426,7 +456,7 @@ function SingleCreate() {
             {!providers.length && <p className="rounded-lg bg-amber-50 p-2 text-sm text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">{t('AI এখনো চালু করা হয়নি।', 'AI is not available yet.')}</p>}
             {busy
               ? <Button variant="danger" className="w-full" icon={<Square className="size-4" />} onClick={() => { abort.current?.abort(); stopOcr() }}>{t('থামান', 'Stop')}</Button>
-              : <Button variant="primary" className="w-full" icon={<Wand2 className="size-4" />} disabled={!providers.length || cool} onClick={run}>{t('প্রশ্ন তৈরি করুন', 'Create questions')}</Button>}
+              : <Button variant="primary" className="w-full" icon={<Wand2 className="size-4" />} disabled={!providers.length || cool} onClick={run}>{copy ? t('প্রশ্ন তুলে দিন', 'Copy the questions') : t('প্রশ্ন তৈরি করুন', 'Create questions')}</Button>}
           </div>
         </Card>
 

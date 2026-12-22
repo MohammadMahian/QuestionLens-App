@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 vi.hoisted(() => { (globalThis as { location?: unknown }).location ??= { pathname: '/' } })
-import { cleanAiText, aiToQuestions } from './ai.ts'
+import { cleanAiText, aiToQuestions, shouldResend, SEND_TIMES } from './ai.ts'
+import { ApiError } from './api.ts'
 
 describe('cleanAiText', () => {
   it('turns ^ powers into superscripts', () => {
@@ -40,5 +41,39 @@ describe('SVG written inside question text', () => {
     const [q] = aiToQuestions({ questions: [{ type: 'mcq', stem: `চিত্রে ABC ত্রিভুজ। BC এর দৈর্ঘ্য কত? ${svg}`, options: ['5', `12 &lt;svg viewBox="0 0 1 1"&gt;&lt;/svg&gt;`], answer_index: 0, figure: '' }] } as never)
     expect(q.stem).toBe('চিত্রে ABC ত্রিভুজ। BC এর দৈর্ঘ্য কত?')
     expect(q.items[1].text).toBe('12')
+  })
+})
+
+describe('maths creative questions', () => {
+  const cq = (parts: [string, number][], answer = '') => ({ questions: [{ type: 'cq', stem: 'উদ্দীপক', options: [], parts: parts.map(([text, marks]) => ({ text, marks })), answer, difficulty: 'medium', marks: 10, continues_previous: false, style: 'cq' }], other_text: '' }) as never
+  const four: [string, number][] = [['ক প্রশ্ন', 1], ['খ প্রশ্ন', 2], ['গ প্রশ্ন', 3], ['ঘ প্রশ্ন', 4]]
+  it('cuts a fourth part in maths and sets the marks to 2, 4, 4', () => {
+    const [q] = aiToQuestions(cq(four, 'ক. উত্তর ১\nখ. উত্তর ২\nগ. উত্তর ৩\nঘ. উত্তর ৪'), { subject: 'উচ্চতর গণিত' })
+    expect(q.items.map((i) => i.text)).toEqual(['ক প্রশ্ন', 'খ প্রশ্ন', 'গ প্রশ্ন'])
+    expect(q.items.map((i) => i.marks)).toEqual([2, 4, 4])
+    expect(q.marks).toBe(10)
+    expect(q.answer).toBe('ক. উত্তর ১\nখ. উত্তর ২\nগ. উত্তর ৩')
+  })
+  it('keeps four parts in other subjects', () => {
+    const [q] = aiToQuestions(cq(four), { subject: 'রসায়ন' })
+    expect(q.items.map((i) => i.marks)).toEqual([1, 2, 3, 4])
+  })
+  it('keeps the parts as they are when copying from pages', () => {
+    const [q] = aiToQuestions(cq(four), { subject: 'গণিত' }, { exact: true })
+    expect(q.items).toHaveLength(4)
+  })
+})
+
+describe('shouldResend', () => {
+  it('sends again once when the line to the server broke', () => {
+    expect(shouldResend(new ApiError(502, 'dropped', 'x'), 1, false)).toBe(true)
+    expect(shouldResend(new TypeError('Failed to fetch'), 1, false)).toBe(true)
+    expect(shouldResend(new ApiError(502, 'dropped', 'x'), SEND_TIMES, false)).toBe(false)
+  })
+  it('never sends again after a stop, or when the server already gave up', () => {
+    expect(shouldResend(new TypeError('Failed to fetch'), 1, true)).toBe(false)
+    expect(shouldResend(new ApiError(502, 'connection', 'all models failed'), 1, false)).toBe(false)
+    expect(shouldResend(new ApiError(429, 'limit', 'x'), 1, false)).toBe(false)
+    expect(shouldResend(new DOMException('stopped', 'AbortError'), 1, false)).toBe(false)
   })
 })

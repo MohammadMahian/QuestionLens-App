@@ -111,3 +111,13 @@ export const styleOf = (q: { type: QType; style?: string }): QStyle | undefined 
 
 /** English items are written in English. */
 export const isEnglishStyle = (st: QStyle) => st.group === 'english1' || st.group === 'english2'
+
+/** Maths and higher maths: their creative questions have three parts on the board paper. */
+export const isMathSubject = (subject?: string) => /গণিত|math/i.test(subject ?? '')
+
+/** Marks of each creative-question part: maths ক 2, খ 4, গ 4; every other subject ক 1, খ 2, গ 3, ঘ 4. */
+export const cqPartMarks = (subject?: string): number[] => (isMathSubject(subject) ? [2, 4, 4] : [1, 2, 3, 4])
+
+/** The prompt rule for a creative question in this subject. */
+export const CQ_MATH_RULE = 'গণিতের সৃজনশীল: stem এ উদ্দীপক (একটি তথ্য, রাশি, সমীকরণ বা চিত্রের বর্ণনা), parts এ ঠিক ৩টি অংশ — ক (২ নম্বর), খ (৪ নম্বর), গ (৪ নম্বর); মোট ১০। ঘ অংশ দেবে না।'
+export const cqRule = (st: QStyle, subject?: string) => (st.id === 'cq' && isMathSubject(subject) ? CQ_MATH_RULE : st.rule)

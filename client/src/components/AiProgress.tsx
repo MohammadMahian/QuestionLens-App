@@ -41,8 +41,16 @@ export function useAiProgress() {
     /** Turns the server's events into updates of one step (default 'ai') and log lines. */
     const onAiFor = (sid: string) => (e: AiEvent) => {
       if (e.t === 'start') log(bn ? `${uiNum(e.models.length)}টি মডেল প্রস্তুত, একটা না পারলে পরেরটা কাজ করবে` : `${e.models.length} models ready; if one fails the next takes over`)
-      else if (e.t === 'try') {
-        step(sid, 'active', bn ? `${e.name} কাজ করছে…` : `${e.name} is working…`)
+      else if (e.t === 'status') log(bn ? e.bn : e.en)
+      else if (e.t === 'retry') {
+        // a failed call starts again on its own: say so, with how many tries are left
+        step(sid, 'active', bn ? `আবার চেষ্টা করছে (${uiNum(e.attempt)}/${uiNum(e.max)})…` : `Retrying (${e.attempt}/${e.max})…`)
+        log(bn ? `নিজে থেকে আবার চেষ্টা (${uiNum(e.attempt)}/${uiNum(e.max)})${e.name ? ` — ${e.name}` : ''}` : `Retrying on its own (${e.attempt}/${e.max})${e.name ? ` — ${e.name}` : ''}`, 'warn')
+      } else if (e.t === 'try') {
+        const again = e.attempt && e.max && e.attempt > 1
+        step(sid, 'active', again
+          ? (bn ? `আবার চেষ্টা করছে (${uiNum(e.attempt!)}/${uiNum(e.max!)})… ${e.name} কাজ করছে` : `Retrying (${e.attempt}/${e.max})… ${e.name} is working`)
+          : (bn ? `${e.name} কাজ করছে…` : `${e.name} is working…`))
         log(bn ? `${e.name} চেষ্টা করছে` : `Trying ${e.name}`)
       } else if (e.t === 'fail') {
         const r = REASON[e.code] ?? [e.message, e.message]

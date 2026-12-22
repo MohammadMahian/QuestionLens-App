@@ -7,7 +7,8 @@ import { mailReady } from '../mail.ts'
 import { decrypt, requireUser } from '../auth.ts'
 import { callAi, AiError, type AiImage } from '../ai/providers.ts'
 import { STYLE_BY_ID } from '../../shared/qstyles.ts'
-import { buildSystem, generateText, analyzeText, improveText, docText } from '../ai/prompt.ts'
+import { buildSystem, copySystem, generateText, analyzeText, copyText, improveText, docText, webFacts } from '../ai/prompt.ts'
+import { research, type GeminiKey, type ResearchInput, type WebSource } from '../ai/research.ts'
 import type { AiTask, DocRequest, GenerateRequest, ImproveAction, Question } from '../../shared/types.ts'
 
 export const ai = Router()
@@ -18,10 +19,12 @@ interface PRow { id: number; name: string; kind: 'anthropic' | 'openai' | 'gemin
 // A model that just failed rests for a while; the next one in line takes the job.
 const resting = new Map<number, number>()
 import { checkHealth } from '../ai/health.ts'
+import { nextAttempt, MAX_ATTEMPTS } from '../ai/retry.ts'
 
 const REST_MS: Record<string, number> = { rate_limit: 120_000, server: 60_000, connection: 60_000, timeout: 120_000, model: 600_000, auth: 600_000, permission: 600_000 }
 const ATTEMPT_MS = 150_000 // one model gets at most this long
 const TOTAL_MS = 480_000 // after this, stop switching and report
+const AGAIN_MS = 1500 // a short pause before the same model is asked again
 
 /** Providers to try, in order: the chosen one (or the default) first, then every other enabled one. */
 function candidates(id: unknown, needVision: boolean): PRow[] {
@@ -36,6 +39,13 @@ function candidates(id: unknown, needVision: boolean): PRow[] {
   return awake.length ? [...awake, ...ordered.filter((r) => !awake.includes(r))] : ordered
 }
 
+/** The Gemini model that searches the web before writing: the first enabled one that is not resting. */
+function searchKey(): GeminiKey | null {
+  const rows = db.prepare("SELECT * FROM providers WHERE enabled = 1 AND kind = 'gemini' ORDER BY is_default DESC, priority, id").all() as unknown as PRow[]
+  const p = rows.find((r) => (resting.get(r.id) ?? 0) <= Date.now())
+  if (!p) return null
+  try { return { apiKey: decrypt(p.api_key_enc), model: p.model } } catch { return null }
+}
 
 function toImages(list: unknown): AiImage[] {
   if (!Array.isArray(list)) return []
@@ -62,6 +72,8 @@ function cleanRequest(r: GenerateRequest): GenerateRequest {
   const n = (v: unknown) => Math.min(40, Math.max(0, Math.floor(Number(v)) || 0))
   const base = { className: cut(r?.className, 60), subject: cut(r?.subject, 120), chapter: cut(r?.chapter, 300), type: r?.type,
     counts: { easy: n(r?.counts?.easy), medium: n(r?.counts?.medium), hard: n(r?.counts?.hard) }, notes: cut(r?.notes, 1500) }
+  // copying the questions on the pages: no kinds or counts, the pages decide
+  if (r?.photoMode === 'copy') return { ...base, counts: { easy: 0, medium: 0, hard: 0 }, photoMode: 'copy' }
   // several kinds at once: only known kinds, each with its own counts; the totals are their sum
   const parts = (Array.isArray(r?.parts) ? r.parts : []).slice(0, 12)
     .filter((p) => STYLE_BY_ID.has(String(p?.style)))
@@ -122,33 +134,65 @@ ai.post('/run', requireUser, async (req, res) => {
 
     let text: string
     let ctx: { subject?: string; className?: string; type?: string; noteStyle?: 'class' | 'student' }
+    // new questions on a topic and documents first look the topic up on the web (not photo or copy mode)
+    let look: ResearchInput | null = null
     if (task === 'extract') {
       ctx = {}
       text = images.length ? 'এই পাতার সব প্রশ্ন আলাদা করো।' : `নিচের লেখা থেকে প্রশ্নগুলো আলাদা করো:\n\n${cut(req.body?.text, 20000)}`
     } else if (task === 'generate' || task === 'analyze') {
       const r = cleanRequest(req.body?.request as GenerateRequest)
       ctx = { subject: r.subject, className: r.className, type: r.type }
-      text = task === 'analyze' ? analyzeText(r, pageText, images.length > 0) : generateText(r)
+      text = task === 'analyze' ? (r.photoMode === 'copy' ? copyText(r, pageText, images.length > 0) : analyzeText(r, pageText, images.length > 0)) : generateText(r)
       if (task === 'analyze' && !images.length && !pageText) throw new AiError('bad_request', 'বিশ্লেষণের জন্য অন্তত একটি ছবি দিন')
+      // the teacher's notes are left out here: a split paper sends slightly different notes per part, and the parts share one search
+      if (task === 'generate' && r.chapter.trim())
+        look = { kind: 'questions', topic: r.chapter, subject: r.subject, className: r.className, language: /english|ইংরেজি/i.test(r.subject) ? 'en' : 'bn' }
     } else if (isDoc) {
       const r = req.body.doc as DocRequest
       if (!String(r?.topic ?? '').trim()) throw new AiError('bad_request', 'টপিক লিখুন')
       ctx = { subject: r.subject, className: r.className, noteStyle: r.noteStyle === 'student' ? 'student' : 'class' }
-      text = docText({ ...r, kind: task, noteStyle: r.noteStyle === 'student' ? 'student' : 'class', topic: String(r.topic).slice(0, 300), institution: String(r.institution ?? '').slice(0, 200), notes: String(r.notes ?? '').slice(0, task === 'slides' ? 4000 : 1000), count: Math.min(25, Math.max(1, Number(r.count) || 10)) })
+      const d = { ...r, kind: task, noteStyle: r.noteStyle === 'student' ? 'student' as const : 'class' as const, topic: String(r.topic).slice(0, 300), institution: String(r.institution ?? '').slice(0, 200), notes: String(r.notes ?? '').slice(0, task === 'slides' ? 4000 : 1000), count: Math.min(25, Math.max(1, Number(r.count) || 10)) }
+      text = docText(d)
+      look = { kind: task, topic: d.topic, subject: cut(r.subject, 120), className: cut(r.className, 60), language: r.language === 'en' ? 'en' : 'bn', description: d.notes }
     } else {
       const q = req.body.question as Question
       ctx = { subject: q.meta?.subject, className: q.meta?.className, type: q.type }
       text = improveText(q, req.body.action as ImproveAction, cut(req.body?.note, 1000))
     }
 
-    const system = buildSystem(task, ctx)
+    const system = task === 'analyze' && asked?.photoMode === 'copy' ? copySystem() : buildSystem(task, ctx)
+    // Web facts: one grounded Gemini search, at most ~25 s. Any failure just means writing without them.
+    // It is not an extra AI use: nothing is booked or counted for it.
+    let sources: WebSource[] = []
+    const key = look ? searchKey() : null
+    if (look && key) {
+      send({ t: 'status', bn: 'ইন্টারনেট থেকে তথ্য খুঁজছে…', en: 'Looking up facts on the internet…' })
+      const found = await research(key, look, { signal: controller.signal })
+      if (controller.signal.aborted) throw new AiError('aborted', 'থামানো হয়েছে')
+      if (found) { text += '\n\n' + webFacts(found.notes); sources = found.sources }
+      send(found
+        ? { t: 'status', bn: `ইন্টারনেট থেকে তথ্য পাওয়া গেছে (${String(found.sources.length).replace(/\d/g, (x) => '০১২৩৪৫৬৭৮৯'[Number(x)])}টি উৎস)`, en: `Found facts on the internet (${found.sources.length} sources)` }
+        : { t: 'status', bn: 'ইন্টারনেট থেকে তথ্য পাওয়া যায়নি — নিজের জ্ঞান থেকে লিখছে', en: 'No facts found online — writing from its own knowledge' })
+    }
     let lastErr: AiError | null = null
     const started = Date.now()
     send({ t: 'start', models: list.map((p) => p.name) })
-    for (const [i, p] of list.entries()) {
+    // A failed call starts again on its own on the next model (or the same one after a short pause),
+    // up to MAX_ATTEMPTS calls in all, so the teacher does not have to press anything.
+    const options = list.map((p) => ({ id: p.id, model: p.model, resting: (resting.get(p.id) ?? 0) > Date.now() }))
+    const tried: number[] = []
+    for (let i = nextAttempt(options, tried, ''); i !== null; i = nextAttempt(options, tried, lastErr?.code ?? '')) {
       if (Date.now() - started > TOTAL_MS) break
+      const p = list[i]
+      const again = tried.includes(i)
+      tried.push(i)
+      if (tried.length > 1) {
+        send({ t: 'retry', attempt: tried.length, max: MAX_ATTEMPTS, code: lastErr?.code ?? '', name: p.name })
+        if (again) await new Promise<void>((ok) => { const t = setTimeout(ok, AGAIN_MS); controller.signal.addEventListener('abort', () => { clearTimeout(t); ok() }, { once: true }) })
+        if (controller.signal.aborted) throw new AiError('aborted', 'থামানো হয়েছে')
+      }
       provider = p
-      send({ t: 'try', i, total: list.length, name: p.name, model: p.model })
+      send({ t: 'try', i, total: list.length, name: p.name, model: p.model, attempt: tried.length, max: MAX_ATTEMPTS })
       const attemptTimer = AbortSignal.timeout(ATTEMPT_MS)
       const signal = AbortSignal.any([controller.signal, attemptTimer])
       const t0 = Date.now()
@@ -167,8 +211,10 @@ ai.post('/run', requireUser, async (req, res) => {
         }
         db.prepare('UPDATE ai_usage SET ok = 1, provider_id = ?, tokens_in = ?, tokens_out = ?, ms = ? WHERE id = ?')
           .run(p.id, out.tokensIn, out.tokensOut, Date.now() - t0, booking!.id)
+        const runId = booking!.run
         booking = undefined
-        send({ t: 'done', result: out.json, provider: { id: p.id, name: p.name, model: p.model } })
+        // runId: the questions keep it, so sharing them later can earn credits (checked against ai_usage)
+        send({ t: 'done', result: isDoc ? { ...(out.json as object), ...(sources.length ? { sources } : {}) } : { ...(out.json as object), runId }, provider: { id: p.id, name: p.name, model: p.model } })
         return void res.end()
       } catch (err) {
         if (controller.signal.aborted) throw new AiError('aborted', 'থামানো হয়েছে')
@@ -180,12 +226,13 @@ ai.post('/run', requireUser, async (req, res) => {
           .run(user.id, p.id, String(task), `${e.code}: ${e.message}`.slice(0, 300), Date.now() - t0, Date.now())
         const h = checkHealth(p.id)
         if (h.off) console.warn(`AI model switched off: ${p.name} (${h.fails}/${h.total} failed)`)
-        send({ t: 'fail', name: p.name, code: e.code, message: e.message, next: list[i + 1]?.name ?? null })
-        // try the next model
+        const next = nextAttempt(options, tried, e.code)
+        send({ t: 'fail', name: p.name, code: e.code, message: e.message, next: next === null ? null : list[next].name })
+        // the loop tries the next model
       }
     }
     provider = undefined
-    throw new AiError(lastErr?.code ?? 'server', `কোনো AI মডেল এখন উত্তর দিচ্ছে না (${list.length}টি চেষ্টা করা হয়েছে) — কিছুক্ষণ পরে আবার চেষ্টা করুন`)
+    throw new AiError(lastErr?.code ?? 'server', `${tried.length} বার চেষ্টা করেও AI উত্তর দিতে পারেনি। আপনার আজকের সীমা বা ক্রেডিট থেকে কিছু কাটা হয়নি — কিছুক্ষণ পরে আবার চেষ্টা করুন।`.replace(/\d/g, (d) => '০১২৩৪৫৬৭৮৯'[Number(d)]))
   } catch (err) {
     const e = err instanceof AiError ? err : new AiError('server', (err as Error).message)
     if (provider && e.code !== 'limit' && e.code !== 'plan_limit' && e.code !== 'bad_request' && e.code !== 'aborted') {

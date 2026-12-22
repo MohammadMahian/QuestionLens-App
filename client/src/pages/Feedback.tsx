@@ -5,6 +5,7 @@ import { api, errorText } from '../lib/api.ts'
 import { fmtDate } from '../lib/util.ts'
 import { prepareImage, canvasToDataUrl } from '../lib/imageProcessing.ts'
 import { Badge, Button, Card, Empty, Field, IconButton, Input, Segmented, Spinner, Textarea, toast } from '../components/ui.tsx'
+import { ImageViewer } from '../components/ImageViewer.tsx'
 import { KIND_LABEL, STATUS_COLOR, STATUS_LABEL, type Feedback, type FeedbackKind } from '../lib/feedback.ts'
 
 const MAX_IMAGES = 4
@@ -21,6 +22,7 @@ export function FeedbackPage() {
   const [sending, setSending] = useState(false)
   const [mine, setMine] = useState<Feedback[] | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+  const [view, setView] = useState<{ images: string[]; start: number; name: string } | null>(null)
 
   const load = () => api<Feedback[]>('/feedback/mine').then(setMine).catch(() => setMine([]))
   useEffect(() => { load() }, [])
@@ -75,7 +77,9 @@ export function FeedbackPage() {
               <div className="flex flex-wrap gap-2">
                 {images.map((src, i) => (
                   <div key={i} className="relative size-24 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700">
-                    <img src={src} alt="" className="size-full object-cover" />
+                    <button type="button" className="size-full cursor-zoom-in" onClick={() => setView({ images, start: i, name: 'feedback' })} aria-label={t(`ছবি ${uiNum(i + 1)} বড় করে দেখুন`, `View picture ${i + 1}`)}>
+                      <img src={src} alt="" className="size-full object-cover" />
+                    </button>
                     <IconButton label={t('সরান', 'Remove')} className="!absolute right-1 top-1 !size-6 bg-white/90 hover:!text-red-600" onClick={() => setImages(images.filter((_, k) => k !== i))}><X className="size-3.5" /></IconButton>
                   </div>
                 ))}
@@ -104,7 +108,11 @@ export function FeedbackPage() {
                     </div>
                     <p className="mt-1.5 font-medium">{f.title}</p>
                     {f.body && <p className="whitespace-pre-wrap text-sm text-slate-600 dark:text-slate-300">{f.body}</p>}
-                    {f.images.length > 0 && <div className="mt-2 flex gap-2">{f.images.map((src, i) => <a key={i} href={src} target="_blank" rel="noreferrer"><img src={src} alt="" className="size-14 rounded border border-slate-200 object-cover dark:border-slate-700" /></a>)}</div>}
+                    {f.images.length > 0 && <div className="mt-2 flex gap-2">{f.images.map((src, i) => (
+                      <button key={i} type="button" onClick={() => setView({ images: f.images, start: i, name: `feedback-${f.id}` })} aria-label={t(`ছবি ${uiNum(i + 1)} বড় করে দেখুন`, `View picture ${i + 1}`)}
+                        className="overflow-hidden rounded border border-slate-200 transition hover:border-brand-500 hover:ring-2 hover:ring-brand-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 dark:border-slate-700">
+                        <img src={src} alt="" className="size-14 cursor-zoom-in object-cover" />
+                      </button>))}</div>}
                     {f.reply && (
                       <div className="mt-2 rounded-md bg-brand-50 p-2 text-sm dark:bg-brand-500/10">
                         <span className="font-semibold">{t('এডমিনের উত্তর:', 'Admin reply:')} </span><span className="whitespace-pre-wrap">{f.reply}</span>
@@ -116,6 +124,7 @@ export function FeedbackPage() {
             )}
         </Card>
       </div>
+      <ImageViewer images={view?.images ?? []} start={view?.start ?? null} name={view?.name} onClose={() => setView(null)} />
     </div>
   )
 }

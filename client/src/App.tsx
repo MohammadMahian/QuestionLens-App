@@ -15,6 +15,7 @@ import { AccountPage } from './pages/Account.tsx'
 import { Avatar } from './components/Avatar.tsx'
 import { EmailGate, siteMail } from './components/EmailVerify.tsx'
 import { PlansPage } from './pages/Plans.tsx'
+import { UserNotices } from './components/UserNotices.tsx'
 
 export type Page = 'create' | 'bank' | 'paper' | 'plans' | 'feedback' | 'account'
 const PAGES: Page[] = ['create', 'bank', 'paper', 'plans', 'feedback', 'account']
@@ -133,6 +134,7 @@ function Shell() {
         ))}
       </nav>
       {sheet && <CreateSheet kind={page === 'create' ? kind : null} onClose={() => setSheet(false)} />}
+      {user.role !== 'admin' && <UserNotices />}
     </div>
   )
 }

@@ -19,7 +19,8 @@ function parseJson(text: string): unknown {
   const t = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '')
   try { return JSON.parse(t) } catch {
     const s = t.indexOf('{'), e = t.lastIndexOf('}')
-    if (s >= 0 && e > s) return JSON.parse(t.slice(s, e + 1))
+    // broken JSON inside the braces is a bad answer too (not a connection problem), so the next model is tried
+    if (s >= 0 && e > s) try { return JSON.parse(t.slice(s, e + 1)) } catch { /* reported below */ }
     throw new AiError('bad_output', 'AI থেকে সঠিক JSON আসেনি')
   }
 }

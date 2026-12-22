@@ -2,20 +2,23 @@
 // writes it in varied layouts. Slides take the institution, topic and a free description, and the AI
 // also picks an entrance animation per slide. Everything can be edited and coloured on screen; slides
 // download as PowerPoint (with or without animations) or PDF, the others as Word or print-PDF.
+// Slides also get pictures: the AI names a search for each slide that needs one, the first free
+// picture from Wikimedia Commons is put in, and the teacher can change, remove or upload their own.
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { create } from 'zustand'
-import { persist } from 'zustand/middleware'
-import { Presentation, Wand2, Square, Download, Printer, Trash2, Check, Play } from 'lucide-react'
-import { SLIDE_ANIMS, type AiDoc, type DocSection, type DocRequest, type SlideAnim } from '../../../shared/types.ts'
+import { persist, createJSONStorage } from 'zustand/middleware'
+import { Presentation, Wand2, Square, Download, Printer, Trash2, Check, Play, ImageIcon, Upload, X, Search } from 'lucide-react'
+import { SLIDE_ANIMS, type AiDoc, type DocSection, type DocRequest, type SlideAnim, type SlideImage } from '../../../shared/types.ts'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { useAuth } from '../store/auth.ts'
-import { Button, Card, Empty, Field, Input, Segmented, Select, Textarea, toast, cx } from '../components/ui.tsx'
+import { Button, Card, Empty, Field, Input, Modal, Segmented, Select, Spinner, Textarea, toast, cx } from '../components/ui.tsx'
 import { RichTools } from '../components/RichTools.tsx'
 import { runAi, useProviders } from '../lib/ai.ts'
 import { api, errorText } from '../lib/api.ts'
 import { AiProgressCard, useAiProgress } from '../components/AiProgress.tsx'
 import { download, uid } from '../lib/util.ts'
-import { THEMES, themeOf, type DocTheme } from '../lib/docThemes.ts'
+import { THEMES, themeOf, titleColors, slideFrame, titleFrame, imageBox, statParts, statJoin, bodyPt, stepCards, statGrid, cq, pt, SLIDE_W, SLIDE_H, type Box, type DocTheme } from '../lib/docThemes.ts'
+import { autoImages, fromHit, fromUpload, imageData, imgSrc, searchImages, type ImageHit } from '../lib/slideImages.ts'
 import { toEditHtml, fromEditDom, plainText } from '../lib/rich.ts'
 
 export type DocKind = 'slides' | 'assignment' | 'notes'
@@ -35,6 +38,17 @@ interface DocState {
   docs: Partial<Record<Kind, AiDoc>>
   set: (p: Partial<DocState>) => void
 }
+// Pictures can make the saved work big: when the browser's storage is full the work stays on screen, with a warning.
+let fullWarned = false
+const safeStorage = createJSONStorage(() => ({
+  getItem: (k: string) => localStorage.getItem(k),
+  setItem: (k: string, v: string) => {
+    try { localStorage.setItem(k, v); fullWarned = false } catch {
+      if (!fullWarned) { fullWarned = true; toast(useUi.getState().lang === 'en' ? 'Browser storage is full: this work with its pictures was not saved. Download it before closing the page.' : 'ব্রাউজারে জায়গা নেই — ছবিসহ এই কাজটি সংরক্ষণ হয়নি। পাতা বন্ধের আগে নামিয়ে নিন।', 'error') }
+    }
+  },
+  removeItem: (k: string) => localStorage.removeItem(k),
+}))
 const useDoc = create<DocState>()(persist((set) => ({
   noteStyle: 'class', className: '', subject: '', topic: '', notes: '', slideInst: '', slideTopic: '', slideNotes: '', slides: 10, pages: 3,
   language: 'bn', depth: 'short', extras: { examples: true, assessment: true, homework: true, table: true, references: false }, thanks: true,
@@ -42,7 +56,7 @@ const useDoc = create<DocState>()(persist((set) => ({
   docs: {},
   set: (p) => set(p),
 }), {
-  name: 'questionlens-doc', version: 1,
+  name: 'questionlens-doc', version: 1, storage: safeStorage,
   // before v1 one document was kept for slides and assignments together
   migrate: (old) => { const o = old as { doc?: AiDoc | null; docKind?: Kind } & Partial<DocState>; return { ...o, docs: o.doc ? { [o.docKind ?? 'slides']: o.doc } : {} } as DocState },
 }))
@@ -61,6 +75,8 @@ export function DocCreate({ kind }: { kind: Kind }) {
   const [institution, setInstitution] = useState('')
   const [prog, pc] = useAiProgress()
   const abort = useRef<AbortController | null>(null)
+  const pics = useRef<AbortController | null>(null)
+  const [finding, setFinding] = useState(false)
   useEffect(() => { api<{ institution?: string }>('/profile').then((p) => setInstitution(p?.institution ?? ''), () => {}) }, [])
   const th = themeOf(s.theme)
   const slides = kind === 'slides', notes = kind === 'notes'
@@ -76,6 +92,7 @@ export function DocCreate({ kind }: { kind: Kind }) {
   const run = async () => {
     if (!topic.trim()) return toast(t(slides ? 'বিষয় / টপিক লিখুন' : 'টপিক লিখুন', 'Write the topic'), 'error')
     setBusy(true)
+    pics.current?.abort()
     abort.current = new AbortController()
     pc.start([{ id: 'ai', label: t(`AI ${what} লিখছে`, `The AI is writing the ${what}`) }])
     let ok = false
@@ -89,10 +106,12 @@ export function DocCreate({ kind }: { kind: Kind }) {
       const sections: DocSection[] = d.sections.map((x) => ({
         heading: x.heading ?? '', layout: x.layout ?? 'bullets', points: x.points ?? [], points2: x.points2 ?? [],
         label1: x.label1 ?? '', label2: x.label2 ?? '', table: (x.table ?? []).filter((r) => Array.isArray(r) && r.length), text: x.text ?? '', notes: x.notes ?? '',
-        ...(slides ? { anim: SLIDE_ANIMS.includes(x.anim as SlideAnim) ? x.anim : 'fade', stagger: !!x.stagger } : {}),
+        ...(slides ? { anim: SLIDE_ANIMS.includes(x.anim as SlideAnim) ? x.anim : 'fade', stagger: !!x.stagger, image_query: String(x.image_query ?? '').slice(0, 120), image: null } : {}),
       }))
-      setDoc({ title: d.title || topic, subtitle: d.subtitle ?? '', other_text: '', sections })
+      const made: AiDoc = { title: d.title || topic, subtitle: d.subtitle ?? '', other_text: '', sections, ...(slides ? { image_query: String(d.image_query ?? '').slice(0, 120), image: null } : {}) }
+      setDoc(made)
       ok = true
+      if (slides) findPictures(made)
       toast(slides ? t(`${uiNum(sections.length)}টি স্লাইড তৈরি — দরকারে বদলে নামিয়ে নিন`, `${sections.length} slides ready — edit and download`) : notes ? t('নোট তৈরি', 'Notes ready') : t('অ্যাসাইনমেন্ট তৈরি', 'Assignment ready'))
     } catch (e) {
       if ((e as Error).name !== 'AbortError') { const m = errorText(e, lang); toast(m, 'error'); pc.log(m, 'warn') }
@@ -103,12 +122,28 @@ export function DocCreate({ kind }: { kind: Kind }) {
     }
   }
 
+  // the first free picture for each slide that asked for one, a few at a time, after the text is shown
+  const findPictures = (made: AiDoc) => {
+    const c = new AbortController()
+    pics.current = c
+    setFinding(true)
+    autoImages(made, (i, img) => putImage(i, img), c.signal)
+      .then((n) => { if (!c.signal.aborted && n) toast(t(`${uiNum(n)}টি ছবি যোগ হয়েছে — বদলাতে বা সরাতে স্লাইডের উপরের বোতাম দেখুন`, `${n} pictures added — change or remove them above each slide`)) })
+      .finally(() => { if (pics.current === c) setFinding(false) })
+  }
+  /** i = -1 is the title slide */
+  const putImage = (i: number, img: SlideImage | null) => {
+    const cur = useDoc.getState().docs.slides
+    if (!cur) return
+    useDoc.getState().set({ docs: { ...useDoc.getState().docs, slides: i < 0 ? { ...cur, image: img } : { ...cur, sections: cur.sections.map((x, k) => (k === i ? { ...x, image: img } : x)) } } })
+  }
+
   const save = async (fmt: 'pptx' | 'pptx-still' | 'docx') => {
     if (!doc) return
     setSaving(fmt)
     try {
       const m = await import('../lib/docExport.ts')
-      const blob = fmt === 'docx' ? await m.assignmentDocx(doc, info, th, notes ? s.noteStyle : undefined) : await m.slidesPptx(doc, info, th, fmt === 'pptx', s.language)
+      const blob = fmt === 'docx' ? await m.assignmentDocx(doc, info, th, notes ? s.noteStyle : undefined) : await m.slidesPptx(doc, info, th, fmt === 'pptx', s.language, imageData)
       download(`${safeName(doc.title)}.${fmt === 'docx' ? 'docx' : 'pptx'}`, blob)
     } catch (e) { toast(errorText(e, lang), 'error') } finally { setSaving('') }
   }
@@ -224,14 +259,15 @@ export function DocCreate({ kind }: { kind: Kind }) {
                   <Button variant="primary" icon={<Download className="size-4" />} loading={saving === 'docx'} onClick={() => save('docx')}>{t('Word নামান', 'Download Word')}</Button>
                   <Button icon={<Printer className="size-4" />} onClick={() => window.print()}>{t('প্রিন্ট / PDF', 'Print / PDF')}</Button>
                 </>}
-              <Button variant="ghost" className="ml-auto" icon={<Trash2 className="size-4" />} onClick={() => setDoc(null)}>{t('মুছুন', 'Clear')}</Button>
+              {slides && finding && <span className="flex items-center gap-1.5 text-sm text-slate-500"><Spinner className="size-4" />{t('ছবি খুঁজছে…', 'Finding pictures…')}</span>}
+              <Button variant="ghost" className="ml-auto" icon={<Trash2 className="size-4" />} onClick={() => { pics.current?.abort(); setDoc(null) }}>{t('মুছুন', 'Clear')}</Button>
             </div>
             <div className="no-print sticky top-14 z-20 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white/95 p-2 text-sm shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
               <RichTools />
               <span className="text-slate-500">{t('লেখায় ক্লিক করে বদলান; শব্দ সিলেক্ট করে রঙ দিন। থিম বদলাতে বাঁ পাশ থেকে বাছুন।', 'Click a text to edit; select words to colour them. Change the theme on the left.')}</span>
             </div>
             {slides
-              ? <SlidesView d={doc} th={th} info={info} edit={editSection} setDoc={setDoc} />
+              ? <SlidesView d={doc} th={th} info={info} edit={editSection} setDoc={setDoc} putImage={putImage} />
               : <AssignmentView d={doc} th={th} info={info} edit={editSection} setDoc={setDoc} note={notes ? s.noteStyle : undefined} />}
           </>
         )}
@@ -276,56 +312,178 @@ function ThemePicker({ value, onChange }: { value: string; onChange: (v: string)
 type Info = { className: string; subject: string; teacher: string; institution: string; studentName?: string; roll?: string; section?: string; date?: string; thanks?: boolean; lang?: 'bn' | 'en' }
 interface ViewProps { d: AiDoc; th: DocTheme; info: Info; edit: (i: number, p: Partial<DocSection>) => void; setDoc: (d: AiDoc) => void }
 
-/** Slides drawn like the PowerPoint file: 16:9 cards whose sizes follow the card width. */
-function SlidesView({ d, th, info, edit, setDoc }: ViewProps) {
+/** A box in slide inches, placed on the preview card (sizes follow the card width). */
+const abs = (b: Box): CSSProperties => ({ position: 'absolute', left: cq(b.x), top: cq(b.y), width: cq(b.w), height: cq(b.h) })
+
+/** Slides drawn like the PowerPoint file: 16:9 cards laid out in the same inches as the file. */
+function SlidesView({ d, th, info, edit, setDoc, putImage }: ViewProps & { putImage: (i: number, img: SlideImage | null) => void }) {
   const t = useT()
   const bodies = useRef<(HTMLDivElement | null)[]>([])
+  const pics = useRef<(HTMLDivElement | null)[]>([])
+  const [picking, setPicking] = useState<number | null>(null)
   const sub = d.subtitle || [info.className, info.subject].filter(Boolean).join(' · ')
   const card = 'slide-card relative aspect-video w-full overflow-hidden rounded-xl shadow-md [container-type:inline-size]'
+  const TC = titleColors(th), tf = titleFrame(!!d.image)
+  const kicker = info.institution || [info.className, info.subject].filter(Boolean).join(' · ')
+  const pickQuery = picking === null ? '' : picking < 0 ? d.image_query || plainText(d.title) : d.sections[picking]?.image_query || plainText(d.sections[picking]?.heading ?? '')
   return (
     <div className="slides-print print-area space-y-4">
       {/* PDF: the print window gets one 16:9 page per slide */}
       <style>{'@media print { @page { size: 13.333in 7.5in; margin: 0 } .slides-print { width: 13.333in !important } .slides-print > * { margin: 0 !important } .slides-print .slide-card { width: 13.333in; border-radius: 0; box-shadow: none; break-after: page; -webkit-print-color-adjust: exact; print-color-adjust: exact } }'}</style>
-      <div className={card} style={{ background: th.accent, color: th.onAccent }}>
-        <div className="absolute -right-[8%] -top-[25%] size-[45cqw] rounded-full opacity-10" style={{ background: th.onAccent }} />
-        <div className="absolute -bottom-[20%] -left-[6%] size-[25cqw] rounded-full opacity-10" style={{ background: th.onAccent }} />
-        <div className="absolute left-[6%] top-[26%] w-[82%] space-y-[1.5cqw]">
-          <RichEditable className="block font-bold leading-tight" style={{ fontSize: '4.6cqw' }} value={d.title} onChange={(v) => setDoc({ ...d, title: v })} />
-          <RichEditable className="block opacity-90" style={{ fontSize: '2.4cqw' }} value={sub} onChange={(v) => setDoc({ ...d, subtitle: v })} />
-          <p className="whitespace-pre-line pt-[4cqw] opacity-85" style={{ fontSize: '1.7cqw' }}>{[info.teacher, info.institution].filter(Boolean).join('\n')}</p>
+      <div className="space-y-1">
+        <div className="no-print flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+          <span className="font-medium text-slate-400">{t('শিরোনাম স্লাইড', 'Title slide')}</span>
+          <ImageTools has={!!d.image} t={t} onPick={() => setPicking(-1)} onUpload={(img) => putImage(-1, img)} onRemove={() => putImage(-1, null)} />
+        </div>
+        <div className={card} style={{ background: TC.bg, color: TC.ink }}>
+          {d.image ? <SlidePicture img={d.image} panel={tf.image!} th={th} cover /> : <>
+            <div className="absolute rounded-full" style={{ ...abs({ x: SLIDE_W - 4.2, y: -1.8, w: 6, h: 6 }), background: TC.ink, opacity: 0.1 }} />
+            <div className="absolute rounded-full" style={{ ...abs({ x: -1.2, y: SLIDE_H - 2.2, w: 3.4, h: 3.4 }), background: TC.ink, opacity: 0.08 }} />
+          </>}
+          {kicker && <div className="flex items-end font-bold opacity-80" style={{ ...abs({ x: tf.text.x, y: 1.2, w: tf.text.w, h: 0.5 }), fontSize: pt(15) }}>{kicker}</div>}
+          <div style={{ ...abs({ x: tf.text.x, y: 1.85, w: 1.1, h: 0.08 }), background: TC.rule }} />
+          <div className="overflow-hidden" style={{ ...abs({ x: tf.text.x, y: 2.1, w: tf.text.w, h: 2.1 }), fontSize: pt(d.image ? 36 : 42) }}>
+            <RichEditable className="block font-bold leading-tight" value={d.title} onChange={(v) => setDoc({ ...d, title: v })} />
+          </div>
+          <div className="overflow-hidden opacity-80" style={{ ...abs({ x: tf.text.x, y: 4.3, w: tf.text.w, h: 0.9 }), fontSize: pt(20) }}>
+            <RichEditable className="block leading-snug" value={sub} onChange={(v) => setDoc({ ...d, subtitle: v })} />
+          </div>
+          <p className="whitespace-pre-line opacity-80" style={{ ...abs({ x: tf.text.x, y: 5.7, w: tf.text.w, h: 1 }), fontSize: pt(15) }}>{[info.teacher, info.date].filter(Boolean).join('\n')}</p>
         </div>
       </div>
-      {d.sections.map((s, i) => (
-        <div key={i} className="space-y-1">
-          <AnimBar s={s} n={i + 2} t={t} edit={(p) => edit(i, p)} onPlay={() => playAnim(bodies.current[i], s)} />
-          <div className={card} style={{ background: th.bg, color: th.ink }}>
-            <Deco th={th} />
-            <div className={cx('absolute inset-y-[5%] right-[4.5%] flex flex-col', th.deco === 'bar' ? 'left-[5.6%]' : 'left-[4.5%]')}>
-              <RichEditable className="block font-bold leading-tight" style={{ fontSize: '3cqw', color: th.accent }} value={s.heading} onChange={(v) => edit(i, { heading: v })} />
-              <div ref={(el) => { bodies.current[i] = el }} className="mt-[2cqw] min-h-0 flex-1" style={{ fontSize: '1.9cqw' }}><SlideBody s={s} th={th} edit={(p) => edit(i, p)} /></div>
+      {d.sections.map((s, i) => {
+        const img = s.image ?? null
+        const fr = slideFrame(th, !!img)
+        const pts = s.points ?? []
+        return (
+          <div key={i} className="space-y-1">
+            <AnimBar s={s} n={i + 2} t={t} edit={(p) => edit(i, p)} onPlay={() => playAnim(bodies.current[i], s, pics.current[i])}>
+              <ImageTools has={!!img} t={t} onPick={() => setPicking(i)} onUpload={(im) => putImage(i, im)} onRemove={() => putImage(i, null)} />
+            </AnimBar>
+            <div className={card} style={{ background: th.bg, color: th.ink }}>
+              <Deco th={th} />
+              <div className="absolute opacity-60" style={{ ...abs({ x: 0.6, y: 7.0, w: 7, h: 0.35 }), fontSize: pt(11) }}>{[info.institution, info.subject].filter(Boolean).join(' · ')}</div>
+              <div className="absolute opacity-80" style={{ ...abs({ x: 12.3, y: 7.0, w: 0.6, h: 0.35 }), fontSize: pt(11) }}>{uiNum(i + 2)}</div>
+              {img && <div ref={(el) => { pics.current[i] = el }}><SlidePicture img={img} panel={fr.image!} th={th} /></div>}
+              <div className="flex items-end overflow-hidden" style={{ ...abs(fr.heading), fontSize: pt(28), color: th.accent }}>
+                <RichEditable className="block font-bold leading-tight" value={s.heading} onChange={(v) => edit(i, { heading: v })} />
+              </div>
+              <div style={{ ...abs(fr.rule), background: th.accent }} />
+              <div ref={(el) => { bodies.current[i] = el }} className="overflow-hidden" style={{ ...abs(fr.body), fontSize: pt(bodyPt(pts.length + (s.text ? 2 : 0), !!img)) }}>
+                <SlideBody s={s} th={th} img={!!img} box={fr.body} edit={(p) => edit(i, p)} />
+              </div>
             </div>
-            <div className="absolute bottom-[2%] left-[4.5%] opacity-60" style={{ fontSize: '1cqw' }}>{[info.institution, info.subject].filter(Boolean).join(' · ')}</div>
+            {s.notes && <p className="no-print text-sm text-slate-500">{t('শিক্ষকের নোট: ', 'Notes: ')}<RichEditable value={s.notes} onChange={(v) => edit(i, { notes: v })} /></p>}
           </div>
-          {s.notes && <p className="no-print text-sm text-slate-500">{t('শিক্ষকের নোট: ', 'Notes: ')}<RichEditable value={s.notes} onChange={(v) => edit(i, { notes: v })} /></p>}
-        </div>
-      ))}
+        )
+      })}
       {info.thanks && (
-        <div className={card} style={{ background: th.accent, color: th.onAccent }}>
-          <div className="absolute inset-0 grid place-items-center text-center"><div><p className="font-bold" style={{ fontSize: '7cqw' }}>{info.lang === 'en' ? 'Thank you' : 'ধন্যবাদ'}</p><p className="opacity-85" style={{ fontSize: '1.8cqw' }}>{[info.teacher, info.institution].filter(Boolean).join(' · ')}</p></div></div>
+        <div className={card} style={{ background: TC.bg, color: TC.ink }}>
+          <div style={{ ...abs({ x: SLIDE_W / 2 - 0.55, y: 2.35, w: 1.1, h: 0.08 }), background: TC.rule }} />
+          <div className="absolute inset-x-0 text-center" style={{ top: cq(2.6) }}><p className="font-bold leading-tight" style={{ fontSize: pt(54) }}>{info.lang === 'en' ? 'Thank you' : 'ধন্যবাদ'}</p><p className="mt-[1cqw] opacity-85" style={{ fontSize: pt(18) }}>{[info.teacher, info.institution].filter(Boolean).join(' · ')}</p></div>
         </div>
       )}
+      <ImagePicker open={picking !== null} query={pickQuery} onClose={() => setPicking(null)}
+        onPick={(img) => { if (picking !== null) putImage(picking, img); setPicking(null) }} />
     </div>
+  )
+}
+
+/** A picture in its panel: edge to edge, or (a wide one) whole on a card, with the credit line. */
+function SlidePicture({ img, panel, th, cover }: { img: SlideImage; panel: Box; th: DocTheme; cover?: boolean }) {
+  const fit = cover ? { mode: 'cover' as const, box: panel } : imageBox(panel, img)
+  const small = `max(9px, ${pt(8)})`
+  return <>
+    {fit.mode === 'card' && <div style={{ ...abs(panel), background: th.soft }} />}
+    {/* not lazy: the print window must have every picture */}
+    <img src={imgSrc(img.src)} alt="" draggable={false} className="object-cover" style={abs(fit.box)} />
+    {img.credit && (fit.mode === 'cover'
+      ? <div className="truncate px-[0.8cqw] text-right text-white" style={{ ...abs({ x: panel.x, y: panel.y + panel.h - 0.34, w: panel.w, h: 0.34 }), lineHeight: cq(0.34), background: 'rgba(0,0,0,0.55)', fontSize: small }}>{img.credit}</div>
+      : <div className="text-center opacity-70" style={{ ...abs({ x: panel.x + 0.3, y: fit.box.y + fit.box.h + 0.08, w: panel.w - 0.6, h: 0.4 }), color: th.ink, fontSize: small }}>{img.credit}</div>)}
+  </>
+}
+
+/** Change, upload or remove a slide's picture. */
+function ImageTools({ has, t, onPick, onUpload, onRemove }: { has: boolean; t: (bn: string, en: string) => string; onPick: () => void; onUpload: (img: SlideImage) => void; onRemove: () => void }) {
+  const file = useRef<HTMLInputElement>(null)
+  const lang = useUi((s) => s.lang)
+  const btn = 'flex items-center gap-1 rounded-md px-1.5 py-1 font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+  return (
+    <span className="flex items-center gap-0.5">
+      <button type="button" className={btn} onClick={onPick}><ImageIcon className="size-3.5" />{has ? t('ছবি বদলান', 'Change picture') : t('ছবি দিন', 'Add picture')}</button>
+      <button type="button" className={btn} onClick={() => file.current?.click()}><Upload className="size-3.5" />{t('নিজের ছবি', 'Upload')}</button>
+      {has && <button type="button" className={cx(btn, 'hover:text-red-600')} onClick={onRemove} aria-label={t('ছবি সরান', 'Remove picture')}><X className="size-3.5" />{t('সরান', 'Remove')}</button>}
+      <input ref={file} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={async (e) => {
+        const f = e.target.files?.[0]
+        e.target.value = ''
+        if (!f) return
+        try { onUpload(await fromUpload(f)) } catch { toast(lang === 'en' ? 'This picture could not be opened — try a JPG or PNG' : 'ছবিটি খোলা যায়নি — JPG বা PNG দিন', 'error') }
+      }} />
+    </span>
+  )
+}
+
+/** Free pictures from Wikimedia Commons for one slide: up to 8 results, and a search box. */
+function ImagePicker({ open, query, onClose, onPick }: { open: boolean; query: string; onClose: () => void; onPick: (img: SlideImage) => void }) {
+  const t = useT()
+  const lang = useUi((s) => s.lang)
+  const [q, setQ] = useState('')
+  const [hits, setHits] = useState<ImageHit[] | null>(null)
+  const [loading, setLoading] = useState(false)
+  const ctl = useRef<AbortController | null>(null)
+  const search = async (text: string) => {
+    if (!text.trim()) return
+    ctl.current?.abort()
+    const c = new AbortController()
+    ctl.current = c
+    setLoading(true)
+    try { const r = await searchImages(text, c.signal); if (!c.signal.aborted) setHits(r) }
+    catch (e) { if (!c.signal.aborted) { setHits([]); toast(errorText(e, lang), 'error') } }
+    finally { if (ctl.current === c) setLoading(false) }
+  }
+  useEffect(() => {
+    if (!open) { ctl.current?.abort(); return }
+    setQ(query); setHits(null)
+    if (query.trim()) void search(query)
+  }, [open, query]) // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <Modal open={open} onClose={onClose} title={t('ছবি বাছুন', 'Choose a picture')} wide="xl">
+      <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void search(q) }}>
+        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('ইংরেজিতে লিখলে বেশি ছবি পাবেন, যেমন: Padma Bridge', 'e.g. Padma Bridge')} aria-label={t('ছবি খুঁজুন', 'Search pictures')} />
+        <Button type="submit" variant="primary" icon={<Search className="size-4" />} loading={loading}>{t('খুঁজুন', 'Search')}</Button>
+      </form>
+      <p className="mt-2 text-xs text-slate-500">{t('Wikimedia Commons এর ফ্রি লাইসেন্সের ছবি; স্লাইডে ছবির নিচে কৃতজ্ঞতা লেখা থাকবে।', 'Freely licensed pictures from Wikimedia Commons; the credit is shown under the picture.')}</p>
+      <div className="mt-3 min-h-40">
+        {loading && !hits && <div className="grid h-40 place-items-center"><Spinner /></div>}
+        {hits && !hits.length && !loading && <p className="grid h-40 place-items-center text-sm text-slate-500">{t('কোনো ছবি পাওয়া যায়নি — অন্য শব্দে (ইংরেজিতে) খুঁজুন', 'No pictures found — try other words')}</p>}
+        {hits && hits.length > 0 && (
+          <div className={cx('grid grid-cols-2 gap-3 sm:grid-cols-4', loading && 'opacity-50')}>
+            {hits.map((h) => (
+              <button key={h.url} type="button" onClick={() => onPick(fromHit(h))} title={h.title}
+                className="group overflow-hidden rounded-xl border border-slate-200 text-left transition hover:border-brand-500 hover:ring-2 hover:ring-brand-200 dark:border-slate-700 dark:hover:ring-brand-500/30">
+                <div className="aspect-[4/3] bg-slate-100 dark:bg-slate-800"><img src={imgSrc(h.preview || h.url)} alt={h.title} className="size-full object-cover" /></div>
+                <div className="space-y-0.5 p-2">
+                  <p className="truncate text-xs font-medium text-slate-700 dark:text-slate-200">{h.title}</p>
+                  <p className="truncate text-[11px] text-slate-500">{h.license} · {h.author}</p>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </Modal>
   )
 }
 
 const ANIM_NAMES: Record<SlideAnim, [string, string]> = { none: ['অ্যানিমেশন নেই', 'No animation'], fade: ['ফেড', 'Fade'], fly: ['নিচ থেকে উড়ে আসা', 'Fly in'], zoom: ['জুম', 'Zoom'], wipe: ['ওয়াইপ', 'Wipe'] }
 
-/** Above each slide: its number and layout, the animation the AI chose (changeable) and a preview. */
-function AnimBar({ s, n, t, edit, onPlay }: { s: DocSection; n: number; t: (bn: string, en: string) => string; edit: (p: Partial<DocSection>) => void; onPlay: () => void }) {
+/** Above each slide: its number and layout, picture tools, the animation the AI chose (changeable) and a preview. */
+function AnimBar({ s, n, t, edit, onPlay, children }: { s: DocSection; n: number; t: (bn: string, en: string) => string; edit: (p: Partial<DocSection>) => void; onPlay: () => void; children?: React.ReactNode }) {
   const anim = s.anim ?? 'none'
   return (
     <div className="no-print flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
       <span className="font-medium text-slate-400">{t(`স্লাইড ${uiNum(n)}`, `Slide ${n}`)} · {layoutName(s.layout, t)}</span>
+      {children}
       <label className="ml-auto flex items-center gap-1">
         <span className="sr-only">{t('অ্যানিমেশন', 'Animation')}</span>
         <select value={anim} onChange={(e) => edit({ anim: e.target.value as SlideAnim })} aria-label={t(`স্লাইড ${uiNum(n)} এর অ্যানিমেশন`, `Animation of slide ${n}`)}
@@ -345,7 +503,8 @@ function AnimBar({ s, n, t, edit, onPlay }: { s: DocSection; n: number; t: (bn: 
 }
 
 /** Plays a slide's animation on screen, close to how PowerPoint shows it (clicks become short pauses). */
-function playAnim(body: HTMLElement | null, s: DocSection) {
+/** The picture comes in first, with the first part of the slide, as in the PowerPoint file. */
+function playAnim(body: HTMLElement | null, s: DocSection, pic?: HTMLElement | null) {
   const anim = s.anim ?? 'none'
   if (!body || anim === 'none') return
   const steps = body.querySelectorAll<HTMLElement>('[data-step]')
@@ -356,48 +515,76 @@ function playAnim(body: HTMLElement | null, s: DocSection) {
     zoom: [{ opacity: 0, transform: 'scale(0.3)' }, { opacity: 1, transform: 'none' }],
     wipe: [{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0 0 0)' }],
   }
+  if (pic) pic.querySelectorAll<HTMLElement>(':scope > *').forEach((el) => el.animate(frames[anim === 'fly' ? 'fade' : anim], { duration: 500, easing: 'ease-out', fill: 'backwards' }))
   ;(items.length ? items : [body]).forEach((el, k) => el.animate(frames[anim], { duration: 500, delay: k * 650, easing: 'ease-out', fill: 'backwards' }))
 }
 
 function layoutName(l: DocSection['layout'], t: (bn: string, en: string) => string) {
-  return ({ bullets: t('বুলেট', 'Bullets'), two_column: t('দুই কলাম', 'Two columns'), compare: t('তুলনা', 'Comparison'), steps: t('ধাপ', 'Steps'), table: t('টেবিল', 'Table'), highlight: t('সংজ্ঞা / মূলকথা', 'Key idea') } as const)[l ?? 'bullets']
+  return ({ bullets: t('বুলেট', 'Bullets'), two_column: t('দুই কলাম', 'Two columns'), compare: t('তুলনা', 'Comparison'), steps: t('ধাপ', 'Steps'), table: t('টেবিল', 'Table'), highlight: t('সংজ্ঞা / মূলকথা', 'Key idea'), stats: t('সংখ্যা / পরিসংখ্যান', 'Key numbers') } as const)[l ?? 'bullets']
 }
 
 function Deco({ th }: { th: DocTheme }) {
   if (th.deco === 'band') return <><div className="absolute inset-x-0 top-0 h-[2.2%]" style={{ background: th.accent }} /><div className="absolute inset-x-0 bottom-0 h-[1.1%]" style={{ background: th.soft }} /></>
   if (th.deco === 'bar') return <div className="absolute inset-y-0 left-0 w-[1.7%]" style={{ background: th.accent }} />
   if (th.deco === 'circles') return <><div className="absolute -right-[4%] -top-[12%] size-[19.5cqw] rounded-full" style={{ background: th.soft }} /><div className="absolute right-[1%] top-[15%] size-[8cqw] rounded-full opacity-30" style={{ background: th.accent }} /></>
+  if (th.deco === 'rule') return <div style={{ ...abs({ x: 0.6, y: 6.88, w: SLIDE_W - 1.2, h: 0.02 }), background: th.soft }} />
+  if (th.deco === 'block') return <div style={{ ...abs({ x: 0, y: 0.45, w: 0.32, h: 0.9 }), background: th.accent }} />
+  if (th.deco === 'glow') return <><div className="rounded-full" style={{ ...abs({ x: SLIDE_W - 3.6, y: -2.2, w: 5.5, h: 5.5 }), background: th.accent, opacity: 0.12 }} /><div className="rounded-full" style={{ ...abs({ x: -1.5, y: SLIDE_H - 2, w: 3.2, h: 3.2 }), background: th.accent, opacity: 0.08 }} /></>
   return <div className="absolute bottom-0 right-0 size-[16.5cqw]" style={{ background: th.soft, clipPath: 'polygon(100% 0, 100% 100%, 0 100%)' }} />
 }
 
 const listEdit = (list: string[], k: number, v: string) => list.map((y, j) => (j === k ? v : y)).filter((y) => plainText(y).trim())
 
-function Bullets({ list, onChange, numbered }: { list: string[]; onChange: (l: string[]) => void; numbered?: boolean }) {
+function Bullets({ list, onChange, numbered, marker }: { list: string[]; onChange: (l: string[]) => void; numbered?: boolean; marker?: string }) {
   const L = numbered ? 'ol' : 'ul'
-  return <L className={cx('space-y-[0.6cqw] pl-[1.2em]', numbered ? 'list-decimal' : 'list-disc')}>{list.map((p, k) => <li key={k}><RichEditable value={p} onChange={(v) => onChange(listEdit(list, k, v))} /></li>)}</L>
+  return <L className={cx('space-y-[0.6cqw] pl-[1.2em] marker:text-[var(--mk)]', numbered ? 'list-decimal marker:font-bold' : 'list-disc')} style={marker ? { '--mk': marker } as CSSProperties : undefined}>{list.map((p, k) => <li key={k}><RichEditable value={p} onChange={(v) => onChange(listEdit(list, k, v))} /></li>)}</L>
 }
 
-function SlideBody({ s, th, edit }: { s: DocSection; th: DocTheme; edit: (p: Partial<DocSection>) => void }) {
+/** box: the body area in slide inches, so card sizes match the PowerPoint file */
+function SlideBody({ s, th, img, box, edit }: { s: DocSection; th: DocTheme; img: boolean; box: Box; edit: (p: Partial<DocSection>) => void }) {
   const pts = s.points ?? [], pts2 = s.points2 ?? []
   const lay = s.layout ?? 'bullets'
   if (lay === 'highlight') {
+    const rest = s.text ? pts : pts.slice(1)
     return (
-      <div className="flex h-full flex-col gap-[1.5cqw]">
-        <div data-step className="grid min-h-[30%] place-items-center rounded-[1.2cqw] border-2 px-[3cqw] py-[2cqw] text-center font-bold" style={{ background: th.soft, borderColor: th.accent, fontSize: '2.6cqw' }}>
+      <div className="flex h-full flex-col">
+        <div data-step className="flex shrink-0 items-center overflow-hidden rounded-[0.9cqw] font-bold leading-snug" style={{ height: cq(2.3), padding: `0 ${cq(0.45)}`, background: th.accent, color: th.onAccent, fontSize: pt(img ? 24 : 28) }}>
           <RichEditable value={s.text || pts[0] || ''} onChange={(v) => edit(s.text ? { text: v } : { points: [v, ...pts.slice(1)] })} />
         </div>
-        <Bullets list={s.text ? pts : pts.slice(1)} onChange={(l) => edit({ points: s.text ? l : [pts[0], ...l] })} />
+        {rest.length > 0 && <div className="pl-[0.75cqw]" style={{ marginTop: cq(0.3) }}><Bullets list={rest} marker={th.accent} onChange={(l) => edit({ points: s.text ? l : [pts[0], ...l] })} /></div>}
       </div>
     )
   }
-  if (lay === 'steps' && pts.length && pts.length <= 5) {
+  if (lay === 'stats' && pts.length) {
+    const items = pts.slice(0, 4).map(statParts)
+    const { cols, rows } = statGrid(items.length, img), gap = 0.3
+    const ch = Math.min(2.8, (box.h - gap * (rows - 1)) / rows)
     return (
-      <div className="relative grid h-full gap-[1.5cqw]" style={{ gridTemplateColumns: `repeat(${pts.length}, 1fr)` }}>
-        <div className="absolute inset-x-[10%] top-[3.5cqw] h-[0.35cqw]" style={{ background: th.accent }} />
+      <div className="space-y-[1cqw]">
+        <div className="grid" style={{ gridTemplateColumns: `repeat(${cols}, 1fr)`, gridAutoRows: cq(ch), gap: cq(gap) }}>
+          {items.map((it, k) => (
+            <div key={k} data-step className="flex flex-col overflow-hidden rounded-[0.75cqw]" style={{ background: th.soft, borderTop: `${cq(0.09)} solid ${th.accent}`, padding: `${cq(0.16)} ${cq(0.25)} 0` }}>
+              <div className="flex shrink-0 items-end font-bold leading-none" style={{ height: `calc(${cq(ch * 0.45)})`, color: th.accent, fontSize: pt(items.length > 3 || img ? 34 : 40) }}>
+                <RichEditable value={it.big} onChange={(v) => edit({ points: pts.map((x, j) => (j === k ? statJoin(v, it.label) : x)) })} />
+              </div>
+              <div className="min-h-0 flex-1 overflow-hidden leading-snug" style={{ marginTop: cq(0.05), fontSize: pt(15) }}>
+                <RichEditable value={it.label} onChange={(v) => edit({ points: listEdit(pts, k, statJoin(it.big, v)) })} />
+              </div>
+            </div>
+          ))}
+        </div>
+        {pts.length > 4 && <div style={{ fontSize: pt(16) }}><Bullets list={pts.slice(4)} marker={th.accent} onChange={(l) => edit({ points: [...pts.slice(0, 4), ...l] })} /></div>}
+      </div>
+    )
+  }
+  if (lay === 'steps' && stepCards(pts.length, img)) {
+    return (
+      <div className="relative grid h-full" style={{ gridTemplateColumns: `repeat(${pts.length}, 1fr)` }}>
+        <div className="absolute h-[0.25cqw]" style={{ top: cq(0.5), left: `${50 / pts.length}%`, right: `${50 / pts.length}%`, background: th.accent }} />
         {pts.map((p, k) => (
-          <div key={k} data-step className="relative flex flex-col items-center gap-[1.5cqw]">
-            <span className="grid size-[7cqw] shrink-0 place-items-center rounded-full border-[0.4cqw] font-bold" style={{ background: th.accent, color: th.onAccent, borderColor: th.bg, fontSize: '3cqw' }}>{k + 1}</span>
-            <div className="w-full flex-1 rounded-[1cqw] p-[1.2cqw] text-center" style={{ background: th.soft, fontSize: '1.7cqw' }}><RichEditable value={p} onChange={(v) => edit({ points: listEdit(pts, k, v) })} /></div>
+          <div key={k} data-step className="relative flex flex-col items-center">
+            <span className="grid shrink-0 place-items-center rounded-full border-[0.25cqw] font-bold" style={{ width: cq(1), height: cq(1), background: th.accent, color: th.onAccent, borderColor: th.bg, fontSize: pt(24) }}>{k + 1}</span>
+            <div className="w-[calc(100%-1.5cqw)] flex-1 overflow-hidden rounded-[0.75cqw] text-center leading-snug" style={{ marginTop: cq(0.3), marginBottom: cq(0.1), padding: cq(0.1), background: th.soft, fontSize: pt(pts.length > 4 || img ? 16 : 18) }}><RichEditable value={p} onChange={(v) => edit({ points: listEdit(pts, k, v) })} /></div>
           </div>
         ))}
       </div>
@@ -409,31 +596,32 @@ function SlideBody({ s, th, edit }: { s: DocSection; th: DocTheme; edit: (p: Par
       [s.label2 ?? '', pts2, 'label2', 'points2', lay === 'compare' ? th.ink : th.accent, lay === 'compare' ? th.bg : th.onAccent],
     ]
     return (
-      <div className="grid h-full grid-cols-2 gap-[2.5cqw]">
+      <div className="grid h-full grid-cols-2" style={{ gap: cq(0.35), fontSize: pt(bodyPt(Math.max(pts.length, pts2.length), img)) }}>
         {cols.map(([label, list, lk, pk, bg, fg]) => (
-          <div key={lk} data-step className="overflow-hidden rounded-[1.2cqw]" style={{ background: th.soft }}>
-            <div className="px-[1.5cqw] py-[1cqw] font-bold" style={{ background: bg, color: fg, fontSize: '2.1cqw' }}><RichEditable value={label} onChange={(v) => edit({ [lk]: v })} /></div>
-            <div className="p-[1.5cqw]"><Bullets list={list} onChange={(l) => edit({ [pk]: l })} /></div>
+          <div key={lk} data-step className="overflow-hidden rounded-[0.9cqw]" style={{ background: th.soft }}>
+            <div className="flex items-center px-[1.5cqw] font-bold" style={{ height: cq(0.75), background: bg, color: fg, fontSize: pt(20) }}><RichEditable value={label} onChange={(v) => edit({ [lk]: v })} /></div>
+            <div className="p-[1.5cqw]"><Bullets list={list} marker={th.accent} onChange={(l) => edit({ [pk]: l })} /></div>
           </div>
         ))}
       </div>
     )
   }
-  if (lay === 'table' && (s.table?.length ?? 0) > 1) return <TableEdit rows={s.table!} th={th} onChange={(table) => edit({ table })} small />
+  if (lay === 'table' && (s.table?.length ?? 0) > 1) return <TableEdit rows={s.table!} th={th} onChange={(table) => edit({ table })} small={pt(img || s.table!.length > 6 || (s.table![0]?.length ?? 0) > 3 ? 14 : 18)} />
   return (
     <div className="space-y-[1cqw]">
       {s.text && <RichEditable multiline className="block" value={s.text} onChange={(v) => edit({ text: v })} />}
-      <Bullets list={pts} numbered={lay === 'steps'} onChange={(l) => edit({ points: l })} />
+      <Bullets list={pts} numbered={lay === 'steps'} marker={th.accent} onChange={(l) => edit({ points: l })} />
     </div>
   )
 }
 
-function TableEdit({ rows, th, onChange, small, print }: { rows: string[][]; th: DocTheme; onChange: (r: string[][]) => void; small?: boolean; print?: { accent: string; soft: string } }) {
+/** small: the font size inside a slide (the table then fits its box instead of scrolling) */
+function TableEdit({ rows, th, onChange, small, print }: { rows: string[][]; th: DocTheme; onChange: (r: string[][]) => void; small?: string; print?: { accent: string; soft: string } }) {
   const A = print?.accent ?? th.accent, S = print?.soft ?? th.soft
   return (
     // on a narrow phone a wide table scrolls inside its box instead of widening the page
     <div className={small ? undefined : 'max-w-full overflow-x-auto'}>
-    <table className="w-full border-collapse" style={small ? { fontSize: rows.length > 6 ? '1.5cqw' : '1.8cqw' } : undefined}>
+    <table className="w-full border-collapse" style={small ? { fontSize: small } : undefined}>
       <tbody>
         {rows.map((r, ri) => (
           <tr key={ri} style={ri === 0 ? { background: A, color: print ? '#fff' : th.onAccent, fontWeight: 700 } : { background: ri % 2 ? 'transparent' : S }}>

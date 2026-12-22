@@ -7,6 +7,7 @@ import { api } from '../lib/api.ts'
 import { Button, Spinner, cx } from '../components/ui.tsx'
 import { PayLogo, PAY_METHODS } from '../components/PayLogo.tsx'
 import { BuyModal, PlanCard, type Offer, type PlanInfo } from './Account.tsx'
+import { takaToCredits, CUSTOM_MAX_TAKA } from '../../../shared/credits.ts'
 
 type Months = '1' | '6' | '12'
 const MONTHS: Months[] = ['1', '6', '12']
@@ -31,6 +32,7 @@ export function PlansPage() {
   const [buy, setBuy] = useState<Offer | null>(null)
   const [months, setMonths] = useState<Months>('1')
   const [pack, setPack] = useState(0)
+  const [amount, setAmount] = useState('')
   const load = () => api<PlanInfo>('/me/plan').then(setPlan, () => {})
   useEffect(() => { load() }, [])
   if (!plan) return <div className="grid place-items-center py-20"><Spinner /></div>
@@ -105,6 +107,9 @@ export function PlansPage() {
 
   const packs = plan.creditPacks.filter((c) => c.price)
   const chosen = packs[Math.min(pack, packs.length - 1)]
+  // the teacher's own amount: shown here, worked out again on the server
+  const rate = plan.creditRate ?? 1, minTaka = plan.creditMin ?? 30, maxTaka = plan.creditMax ?? CUSTOM_MAX_TAKA
+  const own = takaToCredits(amount, rate, minTaka, maxTaka)
 
   return (
     <div className="mx-auto max-w-6xl space-y-8">
@@ -204,26 +209,55 @@ export function PlansPage() {
         <span>{t('অ্যাডমিন যাচাই করে চালু করেন', 'The admin checks and turns it on')}</span>
       </div>
 
-      {/* credits: for teachers who only sometimes need more */}
-      {onFree && chosen && (
-        <section className="flex flex-col gap-4 rounded-2xl border border-slate-200 p-6 dark:border-slate-800 md:flex-row md:items-center">
-          <div className="md:flex-1">
-            <h2 className="font-semibold">{t('মাঝে মাঝে বেশি লাগে? ক্রেডিট কিনুন', 'Need more only now and then? Buy credits')}</h2>
-            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">{t('দৈনিক লিমিট শেষ হলে ক্রেডিট থেকে কাটা হয়: ১ বার AI বা ১টি ছবি = ১ ক্রেডিট। মেয়াদ শেষ হয় না।', 'Used after the daily limit: 1 AI use or 1 picture = 1 credit. They never expire.')}
-              {plan.credits > 0 && <b className="ml-1 text-slate-900 dark:text-white">{t(`আপনার আছে ${uiNum(plan.credits)}টি।`, `You have ${plan.credits}.`)}</b>}</p>
+      {/* credits by use: 1 taka = 1 AI use (at the admin's rate); a ready pack or an amount of the teacher's own */}
+      {onFree && (
+        <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-6 py-5 dark:border-slate-800">
+            <div className="max-w-2xl">
+              <h2 className="text-lg font-semibold">{t('যতটুকু ব্যবহার, ততটুকু টাকা', 'Pay only for what you use')}</h2>
+              <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                {rate === 1 ? t('১ টাকা = ১ বার AI ব্যবহার।', '1 taka = 1 AI use.') : t(`১ টাকা = ${uiNum(rate)} বার AI ব্যবহার।`, `1 taka = ${rate} AI uses.`)}{' '}
+                {t('দৈনিক লিমিট শেষ হলে ক্রেডিট থেকে কাটা হয় (১ বার AI বা ১টি ছবি = ১ ক্রেডিট), মেয়াদ শেষ হয় না। মাসিক প্যাকেজ আগের মতোই থাকছে।', 'Credits are used after the daily limit (1 AI use or 1 picture = 1 credit) and never expire. Monthly packages stay as they are.')}</p>
+            </div>
+            {plan.credits > 0 && <span className="rounded-full bg-amber-50 px-3 py-1 text-sm font-medium text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">{t(`আপনার আছে ${uiNum(plan.credits)} ক্রেডিট`, `You have ${plan.credits} credits`)}</span>}
           </div>
-          <div role="radiogroup" aria-label={t('ক্রেডিট', 'Credits')} className="flex gap-2">
-            {packs.map((c, i) => (
-              <button key={c.id} type="button" role="radio" aria-checked={chosen.id === c.id} onClick={() => setPack(i)}
-                className={cx('rounded-xl border px-4 py-2 text-center transition-colors', chosen.id === c.id ? 'border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-slate-900' : 'border-slate-200 hover:border-slate-400 dark:border-slate-700')}>
-                <div className="font-semibold tabular-nums">{uiNum(c.credits)}</div>
-                <div className={cx('text-xs', chosen.id === c.id ? 'opacity-80' : 'text-slate-500')}>৳{uiNum(c.price)}</div>
-              </button>
-            ))}
+          <div className="grid gap-px bg-slate-200 dark:bg-slate-800 md:grid-cols-2">
+            {/* ready packs */}
+            <div className="flex flex-col gap-4 bg-white p-6 dark:bg-slate-900">
+              <h3 className="text-sm font-semibold text-slate-500">{t('তৈরি প্যাক', 'Ready packs')}</h3>
+              {chosen ? <>
+                <div role="radiogroup" aria-label={t('ক্রেডিট প্যাক', 'Credit packs')} className="flex flex-wrap gap-2">
+                  {packs.map((c, i) => (
+                    <button key={c.id} type="button" role="radio" aria-checked={chosen.id === c.id} onClick={() => setPack(i)}
+                      className={cx('min-w-24 flex-1 rounded-xl border px-4 py-2.5 text-center transition-colors', chosen.id === c.id ? 'border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-slate-900' : 'border-slate-200 hover:border-slate-400 dark:border-slate-700')}>
+                      <div className="font-semibold tabular-nums">{t(`${uiNum(c.credits)} বার`, `${c.credits} uses`)}</div>
+                      <div className={cx('text-xs', chosen.id === c.id ? 'opacity-80' : 'text-slate-500')}>৳{uiNum(c.price)}</div>
+                    </button>
+                  ))}
+                </div>
+                <button type="button" className={cx(GO, 'mt-auto')} disabled={pending} title={why}
+                  onClick={() => setBuy({ kind: 'credits', item: chosen.id, title: t(`${uiNum(chosen.credits)} ক্রেডিট`, `${chosen.credits} credits`), options: [{ value: '0', label: t(`${uiNum(chosen.credits)} ক্রেডিট`, `${chosen.credits} credits`), price: chosen.price }] })}>
+                  {t(`৳${uiNum(chosen.price)} দিয়ে কিনুন`, `Buy for ৳${chosen.price}`)}<ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" /></button>
+              </> : <p className="text-sm text-slate-500">{t('এখন কোনো তৈরি প্যাক নেই — নিচের মতো নিজের পরিমাণ লিখে কিনুন।', 'No ready packs right now — type your own amount instead.')}</p>}
+            </div>
+            {/* the teacher's own amount: the server works out the credits again from the taka */}
+            <form className="flex flex-col gap-4 bg-white p-6 dark:bg-slate-900" onSubmit={(e) => { e.preventDefault(); if (own) setBuy({ kind: 'credits', item: 'custom', amount: String(own.taka), title: t('নিজের মতো ক্রেডিট', 'Credits of your own amount'), options: [{ value: '0', label: t(`${uiNum(own.credits)} ক্রেডিট`, `${own.credits} credits`), price: String(own.taka) }] }) }}>
+              <h3 className="text-sm font-semibold text-slate-500">{t('নিজের মতো কিনুন', 'Your own amount')}</h3>
+              <label className="block">
+                <span className="sr-only">{t('টাকার পরিমাণ', 'Amount in taka')}</span>
+                <div className={cx('flex items-center rounded-xl border bg-white px-3 focus-within:ring-2 focus-within:ring-brand-500 dark:bg-slate-950', amount && !own ? 'border-red-400' : 'border-slate-300 dark:border-slate-700')}>
+                  <span className="text-lg font-semibold text-slate-400">৳</span>
+                  <input inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^\d০-৯,]/g, '').slice(0, 8))} placeholder={uiNum(minTaka)}
+                    className="h-11 w-full bg-transparent px-2 text-lg font-semibold tabular-nums outline-none placeholder:font-normal placeholder:text-slate-300" />
+                </div>
+              </label>
+              <p className={cx('text-sm', amount && !own ? 'text-red-600' : 'text-slate-600 dark:text-slate-400')}>
+                {own ? <>= <b className="text-slate-900 dark:text-white">{t(`${uiNum(own.credits)} বার AI ব্যবহার`, `${own.credits} AI uses`)}</b></>
+                  : t(`সর্বনিম্ন ৳${uiNum(minTaka)}, সর্বোচ্চ ৳${uiNum(maxTaka)}`, `At least ৳${minTaka}, at most ৳${maxTaka}`)}</p>
+              <button type="submit" className={cx(GO, 'mt-auto')} disabled={pending || !own} title={why}>
+                {own ? t(`৳${uiNum(own.taka)} দিয়ে কিনুন`, `Buy for ৳${own.taka}`) : t('পরিমাণ লিখুন', 'Type an amount')}<ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" /></button>
+            </form>
           </div>
-          <button type="button" className={GO} disabled={pending} title={why}
-            onClick={() => setBuy({ kind: 'credits', item: chosen.id, title: t(`${uiNum(chosen.credits)} ক্রেডিট`, `${chosen.credits} credits`), options: [{ value: '0', label: t(`${uiNum(chosen.credits)} ক্রেডিট`, `${chosen.credits} credits`), price: chosen.price }] })}>
-            {t(`৳${uiNum(chosen.price)} দিয়ে কিনুন`, `Buy for ৳${chosen.price}`)}<ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" /></button>
         </section>
       )}
 

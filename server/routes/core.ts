@@ -4,9 +4,9 @@ import { notifyPasswordChanged } from '../mail.ts'
 import { db, getSetting, sampleKey } from '../db.ts'
 import {
   hashPassword, verifyPassword, createSession, destroySession, requireUser, findUserForLogin, toUser,
-  loginBlocked, noteLoginFail, clearLoginFails, endSessions, sessionToken, isSecure, verifyDummy,
+  loginBlocked, noteLoginFail, clearLoginFails, endSessions, sessionToken, isSecure, verifyDummyAsync, verifyPasswordAsync,
 } from '../auth.ts'
-import { canSavePaper, activePackage, limitsFor, bn } from '../plan.ts'
+import { canSavePaper, activePackage, limitsFor, bn, rewardSharedRuns } from '../plan.ts'
 import { noteQuality } from '../ai/health.ts'
 import { stemHash } from './ai.ts'
 import type { Question, TaxonomyItem } from '../../shared/types.ts'
@@ -28,14 +28,28 @@ core.post('/setup', (req, res) => {
   res.json({ ok: true })
 })
 
-core.post('/login', (req, res) => {
+// password checks still running per account: the throttle only counts a failure once its check ends, so without
+// this cap many guesses sent at the same moment would all slip past loginBlocked before any was counted
+const checking = new Map<string, number>()
+
+core.post('/login', async (req, res) => {
   const { username, password } = req.body ?? {}
   const name = String(username ?? '').toLowerCase().slice(0, 120)
   const key = `${name}|${req.ip}`, acct = `acct|${name}`
   if (loginBlocked(key) || loginBlocked(acct)) return void res.status(429).json({ error: 'too_many' })
   const row = findUserForLogin(String(username ?? '').slice(0, 120))
-  if (!row) verifyDummy(String(password ?? ''))
-  if (!row || !row.active || !verifyPassword(String(password ?? ''), row.password_hash)) {
+  if ((checking.get(acct) ?? 0) >= 3) return void res.status(429).json({ error: 'too_many' })
+  checking.set(acct, (checking.get(acct) ?? 0) + 1)
+  let ok: boolean
+  try {
+    // the password hashing runs off the main thread, so a rush of logins does not slow the rest of the site
+    if (!row) await verifyDummyAsync(String(password ?? ''))
+    ok = !!row && !!row.active && await verifyPasswordAsync(String(password ?? ''), row.password_hash)
+  } finally {
+    const n = (checking.get(acct) ?? 1) - 1
+    if (n > 0) checking.set(acct, n); else checking.delete(acct)
+  }
+  if (!row || !ok) {
     noteLoginFail(key); noteLoginFail(acct)
     return void res.status(401).json({ error: 'bad_login' })
   }
@@ -109,7 +123,7 @@ function cleanQuestion(q: unknown): Question | null {
   const x = q as Question | null
   if (!x || typeof x !== 'object' || !x.id || !TYPES.has(String(x.type))) return null
   const m = (x.meta && typeof x.meta === 'object' ? x.meta : {}) as Partial<Question['meta']>
-  return { ...x, ...(x.style ? { style: String(x.style).slice(0, 40) } : {}), id: String(x.id).slice(0, 80), stem: String(x.stem ?? ''), items: Array.isArray(x.items) ? x.items : [],
+  return { ...x, ...(x.style ? { style: String(x.style).slice(0, 40) } : {}), ...(x.aiRun ? { aiRun: String(x.aiRun).slice(0, 40) } : {}), id: String(x.id).slice(0, 80), stem: String(x.stem ?? ''), items: Array.isArray(x.items) ? x.items : [],
     meta: { ...m, className: String(m.className ?? ''), subject: String(m.subject ?? ''), chapter: String(m.chapter ?? '') } as Question['meta'] }
 }
 
@@ -157,7 +171,9 @@ core.post('/questions', requireUser, (req, res) => {
     if (autoLearn) db.prepare("DELETE FROM memory_examples WHERE note LIKE 'নিজে শেখা:%' AND id NOT IN (SELECT id FROM memory_examples WHERE note LIKE 'নিজে শেখা:%' ORDER BY id DESC LIMIT 300)").run()
     db.exec('COMMIT')
   } catch (e) { db.exec('ROLLBACK'); throw e }
-  res.json({ ok: true, count: list.length })
+  // sharing AI questions earns credits (questions of 5 different AI uses = 1 credit)
+  const rewarded = rewardSharedRuns(req.user!.id)
+  res.json({ ok: true, count: list.length, rewarded })
 })
 
 core.put('/questions/:id', requireUser, (req, res) => {
@@ -167,7 +183,8 @@ core.put('/questions/:id', requireUser, (req, res) => {
   const r = db.prepare(`UPDATE questions SET data = ?, shared = MAX(shared, ?), class_name = ?, subject = ?, type = ?, updated_at = ?
     WHERE id = ? AND (owner_id = ? OR ? = 'admin')`)
     .run(JSON.stringify({ ...q, shared: undefined, ownerId: undefined, ownerName: undefined, updatedAt: Date.now() }), q.shared ? 1 : 0, q.meta.className, q.meta.subject, q.type, Date.now(), String(req.params.id), req.user!.id, req.user!.role)
-  res.json({ ok: r.changes > 0 })
+  const rewarded = r.changes ? rewardSharedRuns(req.user!.id) : 0
+  res.json({ ok: r.changes > 0, rewarded })
 })
 
 core.post('/questions/delete', requireUser, (req, res) => {
@@ -195,7 +212,7 @@ core.post('/questions/share', requireUser, (req, res) => {
   if (!on && req.user!.role !== 'admin') return void res.status(400).json({ error: 'bad_request', message: 'শেয়ার করা প্রশ্ন আর ব্যক্তিগত করা যায় না' })
   const up = db.prepare("UPDATE questions SET shared = ? WHERE id = ? AND (owner_id = ? OR ? = 'admin')")
   for (const id of ids) up.run(on, String(id), req.user!.id, req.user!.role)
-  res.json({ ok: true })
+  res.json({ ok: true, rewarded: on ? rewardSharedRuns(req.user!.id) : 0 })
 })
 
 // ---------- papers ----------

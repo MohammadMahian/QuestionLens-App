@@ -58,6 +58,8 @@ interface Mail {
   bn: Words
   code?: string
   button?: { label: string; url: string }
+  /** show the Bangla part first and the English part under it */
+  bnFirst?: boolean
 }
 
 /**
@@ -76,7 +78,10 @@ function render(m: Mail): { text: string; html: string } {
   // the mark is drawn in HTML, not a picture: nothing to attach, nothing blocked by image settings
   const logo = `<table role="presentation" cellpadding="0" cellspacing="0"><tr><td width="36" height="36" align="center" valign="middle" style="width:36px;height:36px;background:${C.brand};border-radius:8px;font-family:Arial,sans-serif;font-size:20px;font-weight:700;color:#ffffff;line-height:36px">${esc(b.charAt(0).toUpperCase())}</td></tr></table>`
   const never = (lang: 'en' | 'bn') => lang === 'en' ? `${b} will never ask for your password or code by email or phone.` : `${b} কখনো ইমেইল বা ফোনে আপনার পাসওয়ার্ড বা কোড চায় না।`
-  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${esc(m.en.title)}</title></head>
+  // which language goes first (English unless the mail asks for Bangla first)
+  const [one, two] = m.bnFirst ? [m.bn, m.en] : [m.en, m.bn]
+  const [l1, l2]: ('en' | 'bn')[] = m.bnFirst ? ['bn', 'en'] : ['en', 'bn']
+  const html = `<!DOCTYPE html><html lang="${l1}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${esc(one.title)}</title></head>
 <body style="margin:0;padding:0;background:${C.bg};font-family:${FONT}">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent">${esc(m.preheader)}${'&#847;&zwnj;&nbsp;'.repeat(90)}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${C.bg}"><tr><td align="center" style="padding:28px 12px">
@@ -84,12 +89,12 @@ function render(m: Mail): { text: string; html: string } {
 <tr><td style="padding:0 4px 16px"><table role="presentation" cellpadding="0" cellspacing="0"><tr>
 <td style="padding-right:10px">${logo}</td><td style="font-family:${FONT};font-size:20px;font-weight:700;color:${C.ink}">${esc(b)}</td></tr></table></td></tr>
 <tr><td style="background:#ffffff;border:1px solid ${C.line};border-top:4px solid ${C.brand};border-radius:12px;padding:30px 28px;font-family:${FONT}">
-<h1 style="margin:0 0 4px;font-size:21px;line-height:1.4;color:${C.ink}">${esc(m.en.title)}</h1>
-<p style="margin:0 0 18px;font-size:16px;font-weight:600;color:${C.muted}">${esc(m.bn.title)}</p>
-${part(m.en)}${code}${button}${m.en.expiry ? small(m.en.expiry) : ''}
+<h1 style="margin:0 0 4px;font-size:21px;line-height:1.4;color:${C.ink}">${esc(one.title)}</h1>
+<p style="margin:0 0 18px;font-size:16px;font-weight:600;color:${C.muted}">${esc(two.title)}</p>
+${part(one)}${code}${button}${one.expiry ? small(one.expiry) : ''}
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:6px 0 20px"><tr><td style="border-top:1px dashed ${C.line};font-size:0;line-height:0">&nbsp;</td></tr></table>
-<div lang="bn">${part(m.bn)}${m.bn.expiry ? small(m.bn.expiry) : ''}</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="background:#f8fafc;border:1px solid ${C.line};border-radius:8px;padding:12px 14px;font-size:13px;line-height:1.6;color:${C.muted}">🔒 ${esc(m.en.safety)} ${esc(never('en'))}<br><br><span lang="bn">${esc(m.bn.safety)} ${esc(never('bn'))}</span></td></tr></table>
+<div lang="${l2}">${part(two)}${two.expiry ? small(two.expiry) : ''}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="background:#f8fafc;border:1px solid ${C.line};border-radius:8px;padding:12px 14px;font-size:13px;line-height:1.6;color:${C.muted}">🔒 ${esc(one.safety)} ${esc(never(l1))}<br><br><span lang="${l2}">${esc(two.safety)} ${esc(never(l2))}</span></td></tr></table>
 <p style="margin:22px 0 0;font-size:15px;line-height:1.6;color:${C.text}">Thanks · ধন্যবাদ,<br><strong>The ${esc(b)} Team</strong></p>
 </td></tr>
 <tr><td style="padding:18px 8px 0;text-align:center;font-family:${FONT};font-size:12px;line-height:1.7;color:${C.muted}">
@@ -97,9 +102,9 @@ This is an automated email — please do not reply.<br>এটি একটি �
 </td></tr>
 </table></td></tr></table></body></html>`
   const words = (w: Words, lang: 'en' | 'bn') => [w.title, '', w.greeting, '', ...w.lines, ...(w.expiry ? ['', w.expiry] : []), '', `${w.safety} ${never(lang)}`]
-  const en = m.en
+  const en = one
   const text = [en.title, '', en.greeting, '', ...en.lines, ...(m.code ? ['', `Code / কোড: ${m.code}`] : []), ...(m.button ? ['', `${m.button.label}: ${m.button.url}`] : []),
-    ...(en.expiry ? ['', en.expiry] : []), '', `${en.safety} ${never('en')}`, '', '— — —', '', ...words(m.bn, 'bn'), '', 'Thanks · ধন্যবাদ,', `The ${b} Team`,
+    ...(en.expiry ? ['', en.expiry] : []), '', `${en.safety} ${never(l1)}`, '', '— — —', '', ...words(two, l2), '', 'Thanks · ধন্যবাদ,', `The ${b} Team`,
     '', '—', 'This is an automated email — please do not reply. / এটি একটি স্বয়ংক্রিয় ইমেইল — এর উত্তর দেবেন না।', ...(url ? [url] : [])].join('\n')
   return { text, html }
 }
@@ -180,4 +185,37 @@ export function testMail(name: string) {
       lines: ['এই পরীক্ষামূলক ইমেইলটি পেয়েছেন মানে শিক্ষকদের কাছে যাচাই কোড, পাসওয়ার্ড রিসেটের লিংক আর নিরাপত্তা নোটিশ ঠিকমতো যাবে।'],
       safety: 'এই ইমেইলটি অ্যাডমিন প্যানেল থেকে পরীক্ষার জন্য পাঠানো হয়েছে।' },
   })
+}
+
+/** What an approved payment turned on, for the greeting mail and the site notice. */
+export type Approved =
+  | { kind: 'package'; name: string; until: number | null; trx: string }
+  | { kind: 'credits'; added: number; balance: number; trx: string }
+  | { kind: 'unlimited'; until: number | null; trx: string }
+
+const bnDigits = (n: number) => String(n).replace(/[0-9]/g, (x) => '০১২৩৪৫৬৭৮৯'[Number(x)])
+const day = (ms: number, loc: string) => new Date(ms).toLocaleDateString(loc, { timeZone: 'Asia/Dhaka', day: 'numeric', month: 'long', year: 'numeric' })
+
+/** The thank-you mail sent when the admin approves a payment: Bangla first, then English. No link, no secret. */
+export function approvedMail(name: string, a: Approved) {
+  const b = brand()
+  const what = (lang: 'en' | 'bn'): string => {
+    const until = (ms: number | null) => ms ? (lang === 'en' ? `, valid until ${day(ms, 'en-GB')}` : `, মেয়াদ ${day(ms, 'bn-BD')} পর্যন্ত`) : ''
+    if (a.kind === 'package') return lang === 'en' ? `Activated: the "${a.name}" package${until(a.until)}.` : `চালু হয়েছে: "${a.name}" প্যাকেজ${until(a.until)}।`
+    if (a.kind === 'credits') return lang === 'en' ? `Added: ${a.added} credits. Your balance is now ${a.balance} credits.` : `যোগ হয়েছে: ${bnDigits(a.added)} ক্রেডিট। এখন আপনার মোট ক্রেডিট ${bnDigits(a.balance)}।`
+    return lang === 'en' ? `Activated: the unlimited plan${until(a.until)}.` : `চালু হয়েছে: আনলিমিটেড প্ল্যান${until(a.until)}।`
+  }
+  const m = render({
+    bnFirst: true,
+    preheader: 'আপনার পেমেন্ট অনুমোদিত হয়েছে · Your payment is approved',
+    bn: { title: 'পেমেন্ট অনুমোদিত হয়েছে — ধন্যবাদ!', greeting: `প্রিয় ${name},`,
+      lines: [`${b} বেছে নেওয়ার জন্য আন্তরিক ধন্যবাদ। আপনার পেমেন্ট যাচাই করে অনুমোদন করা হয়েছে।`, what('bn'), `ট্রানজেকশন আইডি (TrxID): ${a.trx}`,
+        'শুরু করতে লগইন করে "প্রশ্ন তৈরি" পাতায় যান — সবকিছু এখনই ব্যবহার করতে পারবেন।'],
+      safety: 'এই পেমেন্ট আপনি না করে থাকলে এখনই অ্যাডমিনকে জানান।' },
+    en: { title: 'Payment approved — thank you!', greeting: `Hi ${name},`,
+      lines: [`Thank you for choosing ${b}. Your payment has been checked and approved.`, what('en'), `Transaction ID (TrxID): ${a.trx}`,
+        'To start, log in and open "Create Question" — everything is ready to use now.'],
+      safety: 'If you did not make this payment, tell the admin at once.' },
+  })
+  return { subject: `${b} — পেমেন্ট অনুমোদিত হয়েছে · Payment approved`, ...m }
 }

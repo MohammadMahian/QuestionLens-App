@@ -7,6 +7,7 @@ import { useT, useUi } from '../store/ui.ts'
 import { useAuth, isMixedSubject } from '../store/auth.ts'
 import { BN_LETTERS, uid } from '../lib/util.ts'
 import { MathText } from './MathText.tsx'
+import { cqPartMarks } from '../../../shared/qstyles.ts'
 import { Figure } from './Figure.tsx'
 
 export interface EditorActions {
@@ -22,7 +23,7 @@ export interface EditorActions {
 export function changeType(q: Question, type: QType): Question {
   let items = q.items
   if (type === 'mcq' && items.length < 4) items = [...items, ...Array.from({ length: 4 - items.length }, () => ({ id: uid(), text: '' }))]
-  if (type === 'cq' && items.length === 0) items = [1, 2, 3, 4].map((m) => ({ id: uid(), text: '', marks: m }))
+  if (type === 'cq' && items.length === 0) items = cqPartMarks(q.meta.subject).map((m) => ({ id: uid(), text: '', marks: m }))
   let stem = q.stem
   if (type !== 'mcq' && type !== 'cq' && items.some((i) => i.text)) {
     stem = [stem, ...items.filter((i) => i.text).map((i, k) => `${BN_LETTERS[k]}. ${i.text}`)].join('\n')

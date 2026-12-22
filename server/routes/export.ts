@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFile } from 'node:child_process'
 import { requireUser } from '../auth.ts'
+import { Slots } from '../queue.ts'
 
 export const exportRoute = Router()
 
@@ -25,7 +26,8 @@ const browser = () => CANDIDATES.find((p) => p && existsSync(p))
 
 // pages waiting to be printed: token -> html (only the headless browser fetches them, once)
 const pending = new Map<string, string>()
-let running = 0
+// three browsers print at once for the whole site; up to 20 more teachers wait their turn (at most a minute)
+const pdfSlots = new Slots(3, 20)
 const busyUsers = new Set<number>()
 
 /** The teacher's page may not lead the browser anywhere else: no redirects, base, links to load, frames or forms. */
@@ -52,10 +54,17 @@ exportRoute.post('/pdf', requireUser, async (req, res) => {
   const html = stripNavigation(raw)
   const exe = browser()
   if (!exe) return void res.status(501).json({ error: 'no_browser' })
-  // one PDF at a time per teacher, three for the whole site
+  // one PDF at a time per teacher; when all browsers are busy the request waits for a free one
   const uid = req.user!.id
-  if (running >= 3 || busyUsers.has(uid)) return void res.status(429).json({ error: 'busy' })
-  running++; busyUsers.add(uid)
+  if (busyUsers.has(uid)) return void res.status(429).json({ error: 'busy' })
+  busyUsers.add(uid)
+  const gone = new AbortController()
+  res.on('close', () => gone.abort())
+  let release: () => void
+  try { release = await pdfSlots.acquire(AbortSignal.any([gone.signal, AbortSignal.timeout(60_000)])) } catch {
+    busyUsers.delete(uid)
+    return void (res.headersSent || res.writableEnded || res.status(429).json({ error: 'busy' }))
+  }
   const token = randomBytes(24).toString('base64url')
   pending.set(token, html)
   let dir = ''
@@ -79,7 +88,7 @@ exportRoute.post('/pdf', requireUser, async (req, res) => {
     res.status(500).json({ error: 'server' })
   } finally {
     pending.delete(token)
-    running--; busyUsers.delete(uid)
+    release(); busyUsers.delete(uid)
     if (dir) rm(dir, { recursive: true, force: true }).catch(() => {})
   }
 })

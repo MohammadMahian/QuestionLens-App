@@ -1,7 +1,7 @@
 // Client side of AI: sends work to our server (which holds the keys and the memory)
 // and turns the JSON answer into Question objects.
 import { DEFAULT_MARKS, type AiResult, type AiTask, type GenerateRequest, type ImproveAction, type Question, type DocRequest } from '../../../shared/types.ts'
-import { STYLE_BY_ID } from '../../../shared/qstyles.ts'
+import { STYLE_BY_ID, isMathSubject, cqPartMarks } from '../../../shared/qstyles.ts'
 import { useEffect, useState } from 'react'
 import { api, ApiError, BASE } from './api.ts'
 import { uid } from './util.ts'
@@ -12,7 +12,9 @@ export interface AiProviderOption { id: number; name: string; kind: string; mode
 /** Live progress from the server while an AI job runs (one event per line). */
 export type AiEvent =
   | { t: 'start'; models: string[] }
-  | { t: 'try'; i: number; total: number; name: string; model: string }
+  | { t: 'status'; bn: string; en: string }
+  | { t: 'try'; i: number; total: number; name: string; model: string; attempt?: number; max?: number }
+  | { t: 'retry'; attempt: number; max: number; code: string; name: string }
   | { t: 'fail'; name: string; code: string; message: string; next: string | null }
   | { t: 'done'; result: AiResult; provider: AiUsed }
   | { t: 'error'; error: string; message: string }
@@ -22,7 +24,36 @@ export interface AiUsed { id: number; name: string; model: string }
 let doneTimer: ReturnType<typeof setTimeout> | undefined
 const noteDone = () => { clearTimeout(doneTimer); doneTimer = setTimeout(() => window.dispatchEvent(new Event('ql-ai-done')), 800) }
 
-export async function runAi(body: { task: AiTask; images?: string[]; text?: string; pageText?: string; request?: GenerateRequest; question?: Question; action?: ImproveAction; note?: string; providerId?: number | null; job?: string; pages?: number; jobPages?: number; doc?: DocRequest }, signal?: AbortSignal, onEvent?: (e: AiEvent) => void): Promise<{ result: AiResult; provider: AiUsed }> {
+type RunBody = { task: AiTask; images?: string[]; text?: string; pageText?: string; request?: GenerateRequest; question?: Question; action?: ImproveAction; note?: string; providerId?: number | null; job?: string; pages?: number; jobPages?: number; doc?: DocRequest }
+
+/** How many times one job is sent to the server when the connection breaks on the way. */
+export const SEND_TIMES = 2
+
+/**
+ * Whether a failed send should go out again: only when the line to our server broke (the server itself
+ * already tries other models), never after the teacher stopped it, and at most SEND_TIMES sends in all.
+ */
+export function shouldResend(err: unknown, sent: number, aborted: boolean): boolean {
+  if (aborted || sent >= SEND_TIMES) return false
+  if (err instanceof ApiError) return err.code === 'dropped'
+  // fetch itself failed (offline for a moment, server restarting)
+  return err instanceof TypeError
+}
+
+export async function runAi(body: RunBody, signal?: AbortSignal, onEvent?: (e: AiEvent) => void): Promise<{ result: AiResult; provider: AiUsed }> {
+  for (let sent = 1; ; sent++) {
+    try {
+      return await runAiOnce(body, signal, onEvent)
+    } catch (err) {
+      if (!shouldResend(err, sent, !!signal?.aborted)) throw err
+      onEvent?.({ t: 'retry', attempt: sent + 1, max: SEND_TIMES, code: 'connection', name: '' })
+      await new Promise((r) => setTimeout(r, 2000))
+      if (signal?.aborted) throw err
+    }
+  }
+}
+
+async function runAiOnce(body: RunBody, signal?: AbortSignal, onEvent?: (e: AiEvent) => void): Promise<{ result: AiResult; provider: AiUsed }> {
   const res = await fetch(BASE + '/ai/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin', signal })
   if (!res.ok || !res.body) {
     const data = await res.json().catch(() => ({}))
@@ -44,7 +75,7 @@ export async function runAi(body: { task: AiTask; images?: string[]; text?: stri
       if (ev.t === 'done') { noteDone(); return { result: ev.result, provider: ev.provider } }
       if (ev.t === 'error') throw new ApiError(502, ev.error, ev.message)
     }
-    if (done) throw new ApiError(502, 'connection', 'সার্ভারের সাথে সংযোগ কেটে গেছে — আবার চেষ্টা করুন')
+    if (done) throw new ApiError(502, 'dropped', 'সার্ভারের সাথে সংযোগ কেটে গেছে — আবার চেষ্টা করুন')
   }
 }
 
@@ -60,24 +91,38 @@ export function cleanAiText(s: unknown, stripLabel = false): string {
   return t
 }
 
-export function aiToQuestions(r: AiResult, meta: Partial<Question['meta']> = {}, opts: { source?: string; markAi?: boolean } = {}): Question[] {
+/**
+ * Maths creative questions have three parts (ক 2, খ 4, গ 4) on the board paper. A model that still
+ * writes a fourth part has it cut, with its answer, and the marks set to the board's.
+ */
+export function fitMathCq(items: { id: string; text: string; marks?: number }[], answer: string): { items: typeof items; answer: string } {
+  if (items.length < 3) return { items, answer }
+  const marks = cqPartMarks('গণিত')
+  const kept = items.slice(0, 3).map((it, k) => ({ ...it, marks: marks[k] }))
+  // the answer of the cut part: from a line starting with "ঘ" (or "(ঘ)", "ঘ.") to the end
+  const cutAnswer = items.length > 3 ? answer.replace(/(^|\n)\s*\(?ঘ\s*[).।:][\s\S]*$/, '').trimEnd() : answer
+  return { items: kept, answer: cutAnswer }
+}
+
+export function aiToQuestions(r: AiResult, meta: Partial<Question['meta']> = {}, opts: { source?: string; markAi?: boolean; /** copied from pages as they are: no board fixes */ exact?: boolean } = {}): Question[] {
   const now = Date.now()
   const out: Question[] = []
   for (const a of r.questions ?? []) {
     const isMcq = a.type === 'mcq'
-    const items = isMcq
+    let items: { id: string; text: string; marks?: number }[] = isMcq
       ? (a.options ?? []).map((t) => ({ id: uid(), text: cleanAiText(t, true) }))
       : a.type === 'cq' ? (a.parts ?? []).map((p) => ({ id: uid(), text: cleanAiText(p.text, true), ...(p.marks != null ? { marks: Number(p.marks) } : {}) })) : []
     let answer = ''
     if (isMcq && a.answer_index != null && items[a.answer_index]) answer = items[a.answer_index].id
     else if (isMcq && a.answer) answer = items.find((i) => i.text === a.answer.trim())?.id ?? ''
     else if (!isMcq) answer = a.answer ?? ''
+    if (a.type === 'cq' && !opts.exact && !a.continues_previous && isMathSubject(meta.subject)) ({ items, answer } = fitMathCq(items, answer))
     const partSum = items.reduce((s, i) => s + ((i as { marks?: number }).marks ?? 0), 0)
     const q: Question = {
       id: uid(), type: a.type, stem: cleanAiText(a.stem), items, answer,
       marks: a.type === 'cq' && partSum ? partSum : a.marks ?? STYLE_BY_ID.get(a.style ?? '')?.marks ?? DEFAULT_MARKS[a.type],
       meta: { className: '', subject: '', chapter: '', difficulty: a.difficulty || '', tags: [], ...meta, ...(a.difficulty ? { difficulty: a.difficulty } : {}) },
-      source: opts.source, createdAt: now, updatedAt: now,
+      source: opts.source, createdAt: now, updatedAt: now, ...(r.runId ? { aiRun: r.runId } : {}),
       ...(a.style && STYLE_BY_ID.get(a.style)?.base === a.type ? { style: a.style } : {}),
       ...(cleanSvg(a.figure) ? { figure: cleanSvg(a.figure) } : {}),
     }

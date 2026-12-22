@@ -12,7 +12,7 @@ interface Settings {
   signupOpen: boolean; free_ai_per_day: string; free_images_per_day: string; free_papers: string
   price_1: string; price_6: string; price_12: string; pay_bkash: string; pay_nagad: string; pay_upay: string; pay_note: string
   site_url: string; mail_from: string; mail_user: string; mailPassSet: boolean; mailReady: boolean
-  packages: Pkg[]; credit_packs: Pack[]
+  packages: Pkg[]; credit_packs: Pack[]; credit_rate: string; credit_min_taka: string
 }
 interface Pkg { id: string; name: string; ai: number; images: number; papers: number; prices: Record<string, string> }
 interface Pack { id: string; credits: number; price: string }
@@ -43,7 +43,7 @@ function Requests() {
   useEffect(() => { load() }, [load])
   const shown = (list ?? []).filter((s) => only === 'all' || s.status === 'pending')
   const method = (m: string) => PAY_NAME[m as PayMethod] ?? m
-  const what = (s: Sub) => s.kind === 'credits' ? t(`${uiNum(s.credits)} ক্রেডিট`, `${s.credits} credits`)
+  const what = (s: Sub) => s.kind === 'credits' ? t(`${uiNum(s.credits)} ক্রেডিট${s.item_name ? ` (${s.item_name})` : ''}`, `${s.credits} credits${s.item_name ? ' (own amount)' : ''}`)
     : `${s.kind === 'package' ? t(`প্যাকেজ ${s.item_name}`, `Package ${s.item_name}`) : t('আনলিমিটেড', 'Unlimited')} · ${t(`${uiNum(s.months)} মাস`, `${s.months} month(s)`)}`
 
   const run = async () => {
@@ -154,7 +154,7 @@ function SettingsForm() {
         </div>
       </Card>
 
-      <OffersCard s={s} setS={setS} busy={busy === 'offers'} onSave={() => save('offers', { packages: s.packages, credit_packs: s.credit_packs })} />
+      <OffersCard s={s} setS={setS} busy={busy === 'offers'} onSave={() => save('offers', { packages: s.packages, credit_packs: s.credit_packs, credit_rate: s.credit_rate, credit_min_taka: s.credit_min_taka })} />
 
       <Card title={<span className="flex items-center gap-2"><Mail className="size-4.5 text-slate-400" />{t('ইমেইল (পাসওয়ার্ড রিসেটের জন্য)', 'Email (for password resets)')}</span>} className="xl:col-span-2">
         <div className="space-y-4 p-4">
@@ -215,6 +215,12 @@ function OffersCard({ s, setS, busy, onSave }: { s: Settings; setS: (v: Settings
         </div>
         <div className="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-800">
           <p className="text-sm text-slate-600 dark:text-slate-300">{t('ক্রেডিট: দৈনিক লিমিট শেষ হলে খরচ হয় — ১ বার AI = ১, ১টি ছবি/পাতা = ১। মেয়াদ নেই।', 'Credits: spent once the daily limit is used up — 1 AI use = 1, 1 picture/page = 1. They never expire.')}</p>
+          {/* teachers can also type their own amount; the server works out the credits from these two numbers */}
+          <div className="grid gap-3 rounded-xl bg-slate-50 p-3 sm:grid-cols-[1fr_1fr_2fr] dark:bg-slate-800/50">
+            <Field label={t('১ টাকায় কত বার AI', 'AI uses per taka')}>{(id) => <Input id={id} inputMode="decimal" value={s.credit_rate} onChange={(e) => setS({ ...s, credit_rate: e.target.value.replace(/[^\d.০-৯]/g, '') })} />}</Field>
+            <Field label={t('নিজের মতো কিনতে সর্বনিম্ন (৳)', 'Own amount, at least (৳)')}>{(id) => <Input id={id} inputMode="numeric" value={s.credit_min_taka} onChange={(e) => setS({ ...s, credit_min_taka: e.target.value.replace(/[^\d০-৯]/g, '') })} />}</Field>
+            <p className="self-end pb-2 text-xs text-slate-500">{t('শিক্ষক নিজে টাকার পরিমাণ লিখে ক্রেডিট কিনতে পারেন (সর্বোচ্চ ৳১০,০০০)। ক্রেডিট = টাকা × হার। প্রতি ৫টি আলাদা AI ব্যবহারের প্রশ্ন শেয়ার করলে শিক্ষক ১ ক্রেডিট পান।', 'Teachers can type their own amount (up to ৳10,000). Credits = taka × rate. Sharing the questions of 5 different AI uses earns a teacher 1 credit.')}</p>
+          </div>
           <div className="grid gap-2 sm:grid-cols-3">
             {s.credit_packs.map((c, i) => (
               <div key={i} className="flex items-end gap-2 rounded-xl border border-slate-200 p-3 dark:border-slate-700">

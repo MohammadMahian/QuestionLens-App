@@ -1,4 +1,5 @@
-import { randomBytes, scryptSync, timingSafeEqual, createCipheriv, createDecipheriv } from 'node:crypto'
+import { randomBytes, scrypt, scryptSync, timingSafeEqual, createCipheriv, createDecipheriv } from 'node:crypto'
+import { promisify } from 'node:util'
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs'
 import type { Request, Response, NextFunction } from 'express'
 import { db } from './db.ts'
@@ -16,7 +17,6 @@ export const isSecure = (req: Request) => req.secure || process.env.QL_HTTPS ===
 
 // a hash to check against when the account does not exist, so a wrong username takes as long as a wrong password
 const DUMMY = hashPassword(randomBytes(16).toString('hex'))
-export function verifyDummy(pw: string) { verifyPassword(pw, DUMMY) }
 
 export function verifyPassword(pw: string, stored: string): boolean {
   const [, saltHex, hashHex] = stored.split('$')
@@ -24,6 +24,19 @@ export function verifyPassword(pw: string, stored: string): boolean {
   const hash = scryptSync(pw, Buffer.from(saltHex, 'hex'), 64)
   return timingSafeEqual(hash, Buffer.from(hashHex, 'hex'))
 }
+
+const scryptAsync = promisify(scrypt) as (pw: string, salt: Buffer, len: number) => Promise<Buffer>
+/**
+ * The same check as verifyPassword, but the hashing (about 50 ms of CPU) runs on a worker thread,
+ * so many teachers logging in at once do not stall every other request.
+ */
+export async function verifyPasswordAsync(pw: string, stored: string): Promise<boolean> {
+  const [, saltHex, hashHex] = stored.split('$')
+  if (!saltHex || !hashHex) return false
+  const hash = await scryptAsync(pw, Buffer.from(saltHex, 'hex'), 64)
+  return timingSafeEqual(hash, Buffer.from(hashHex, 'hex'))
+}
+export async function verifyDummyAsync(pw: string) { await verifyPasswordAsync(pw, DUMMY) }
 
 // ---------- API key encryption (AES-256-GCM) ----------
 function secretKey(): Buffer {

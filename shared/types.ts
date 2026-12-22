@@ -25,6 +25,8 @@ export interface Question {
   aiOriginal?: string
   /** saved to the bank by itself, before the teacher saved it: the teacher's first save still teaches the AI */
   aiPending?: boolean
+  /** the AI use (run id from the server) that wrote it: sharing questions of 5 different uses earns 1 credit */
+  aiRun?: string
   createdAt: number
   updatedAt: number
 }
@@ -85,6 +87,8 @@ export interface GenerateRequest {
   notes: string
   /** several kinds at once, each with its own counts (shared/qstyles.ts ids); counts is then their sum */
   parts?: { style: string; counts: { easy: number; medium: number; hard: number } }[]
+  /** photo mode: 'new' (default) writes new questions in the same style, 'copy' takes the questions on the pages as they are */
+  photoMode?: 'new' | 'copy'
 }
 
 export interface TaxonomyItem { id: number; kind: 'class' | 'subject' | 'chapter'; name: string; parentId: number | null; mixed: boolean; sort: number }
@@ -109,12 +113,12 @@ export interface AiQuestion {
   /** the kind id asked for (shared/qstyles.ts); "" when none was asked */
   style?: string
 }
-export interface AiResult { questions: AiQuestion[]; other_text: string }
+export interface AiResult { questions: AiQuestion[]; other_text: string; /** the server's id for this AI use */ runId?: string }
 
 /** Slides and assignments: a title and sections (a slide, or a part of the assignment). */
 /** How one slide (or one part of an assignment) is laid out; the AI picks one that suits the content. */
-export type DocLayout = 'bullets' | 'two_column' | 'compare' | 'steps' | 'table' | 'highlight'
-export const DOC_LAYOUTS: DocLayout[] = ['bullets', 'two_column', 'compare', 'steps', 'table', 'highlight']
+export type DocLayout = 'bullets' | 'two_column' | 'compare' | 'steps' | 'table' | 'highlight' | 'stats'
+export const DOC_LAYOUTS: DocLayout[] = ['bullets', 'two_column', 'compare', 'steps', 'table', 'highlight', 'stats']
 /** How a slide's content comes in when shown in PowerPoint. */
 export type SlideAnim = 'none' | 'fade' | 'fly' | 'zoom' | 'wipe'
 export const SLIDE_ANIMS: SlideAnim[] = ['none', 'fade', 'fly', 'zoom', 'wipe']
@@ -128,8 +132,14 @@ export interface DocSection {
   table?: string[][]
   /** slides only: entrance animation, and whether points come in one click at a time */
   anim?: SlideAnim; stagger?: boolean
+  /** slides only: a short English search phrase for a real photo or diagram ("" when a picture adds nothing) */
+  image_query?: string
+  /** slides only: the picture shown on the slide (found from image_query, picked or uploaded by the teacher) */
+  image?: SlideImage | null
 }
-export interface AiDoc { title: string; subtitle: string; sections: DocSection[]; other_text: string }
+/** src: a Wikimedia picture address (shown through this site's picture proxy) or a data: URL of an uploaded one */
+export interface SlideImage { src: string; w: number; h: number; /** "Photo: author, licence, Wikimedia Commons"; "" for the teacher's own */ credit: string }
+export interface AiDoc { title: string; subtitle: string; sections: DocSection[]; other_text: string; /** slides: a picture search for the title slide, and the picture found */ image_query?: string; image?: SlideImage | null; /** web pages the facts were taken from (when the topic was looked up online) */ sources?: { title: string; url: string }[] }
 export interface DocRequest {
   kind: 'slides' | 'assignment' | 'notes'; className: string; subject: string; topic: string; count: number; notes: string; studentName?: string
   /** slides: the school, college or university the talk is for */
@@ -144,19 +154,20 @@ export interface DocRequest {
 export const DOC_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['title', 'subtitle', 'sections', 'other_text'],
+  required: ['title', 'subtitle', 'sections', 'other_text', 'image_query'],
   properties: {
     title: { type: 'string' },
     subtitle: { type: 'string' },
+    image_query: { type: 'string' },
     sections: {
       type: 'array',
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['heading', 'layout', 'points', 'points2', 'label1', 'label2', 'table', 'text', 'notes', 'anim', 'stagger'],
+        required: ['heading', 'layout', 'points', 'points2', 'label1', 'label2', 'table', 'text', 'notes', 'anim', 'stagger', 'image_query'],
         properties: {
           heading: { type: 'string' },
-          layout: { type: 'string', enum: ['bullets', 'two_column', 'compare', 'steps', 'table', 'highlight'] },
+          layout: { type: 'string', enum: ['bullets', 'two_column', 'compare', 'steps', 'table', 'highlight', 'stats'] },
           points: { type: 'array', items: { type: 'string' } },
           points2: { type: 'array', items: { type: 'string' } },
           label1: { type: 'string' },
@@ -166,6 +177,7 @@ export const DOC_SCHEMA = {
           notes: { type: 'string' },
           anim: { type: 'string', enum: ['none', 'fade', 'fly', 'zoom', 'wipe'] },
           stagger: { type: 'boolean' },
+          image_query: { type: 'string' },
         },
       },
     },

@@ -9,6 +9,7 @@ import { useAuth, isMixedSubject } from '../store/auth.ts'
 import { api, errorText } from '../lib/api.ts'
 import { Badge, Button, Card, Confirm, Empty, Field, IconButton, Input, PasswordInput, Modal, Segmented, Select, Spinner, Switch, Textarea, toast, cx, useMore, useAsk } from '../components/ui.tsx'
 import { MathText } from '../components/MathText.tsx'
+import { ImageViewer } from '../components/ImageViewer.tsx'
 import { LangToggle, ThemeToggle } from '../components/Toggles.tsx'
 import { typeLabel } from '../lib/labels.ts'
 import { download, BN_LETTERS, fmtDate } from '../lib/util.ts'
@@ -998,6 +999,7 @@ function FeedbackTab() {
   const [replies, setReplies] = useState<Record<number, string>>({})
   const [del, setDel] = useState<number | null>(null)
   const [pics, setPics] = useState<Record<number, string[]>>({})
+  const [view, setView] = useState<{ images: string[]; start: number; name: string } | null>(null)
   // the order is fixed when the list loads: a reply or status change must not move the card under the admin's hand
   const order = useRef<number[]>([])
   if (rows && order.current.length !== rows.length) order.current = rows.map((r) => r.id)
@@ -1031,7 +1033,11 @@ function FeedbackTab() {
                 <p className="mt-2 font-semibold">{f.title}</p>
                 {f.body && <p className="whitespace-pre-wrap text-sm text-slate-600 dark:text-slate-300">{f.body}</p>}
                 {!pics[f.id] && (f.imageCount ?? 0) > 0 && <Button size="sm" className="mt-2" onClick={() => showPics(f.id)}>{t(`ছবি দেখুন (${uiNum(f.imageCount!)})`, `Show pictures (${f.imageCount})`)}</Button>}
-                {(pics[f.id] ?? f.images).length > 0 && <div className="mt-2 flex flex-wrap gap-2">{(pics[f.id] ?? f.images).map((src, i) => <a key={i} href={src} target="_blank" rel="noreferrer"><img src={src} alt="" className="h-28 rounded border border-slate-200 object-contain dark:border-slate-700" /></a>)}</div>}
+                {(pics[f.id] ?? f.images).length > 0 && <div className="mt-2 flex flex-wrap gap-2">{(pics[f.id] ?? f.images).map((src, i, all) => (
+                  <button key={i} type="button" onClick={() => setView({ images: all, start: i, name: `feedback-${f.id}` })} aria-label={t(`ছবি ${uiNum(i + 1)} বড় করে দেখুন`, `View picture ${i + 1}`)}
+                    className="overflow-hidden rounded border border-slate-200 transition hover:border-brand-500 hover:ring-2 hover:ring-brand-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 dark:border-slate-700">
+                    <img src={src} alt="" className="h-28 cursor-zoom-in object-contain" />
+                  </button>))}</div>}
                 <div className="mt-3 space-y-2">
                   <Textarea rows={2} placeholder={t('উত্তর লিখুন — শিক্ষক তাঁর "মতামত ও সমস্যা" পাতায় দেখবেন', 'Write a reply — the teacher sees it on their Feedback page')}
                     value={replies[f.id] ?? f.reply} onChange={(e) => setReplies({ ...replies, [f.id]: e.target.value })} />
@@ -1047,6 +1053,7 @@ function FeedbackTab() {
         )}
       <Confirm open={del != null} onClose={() => setDel(null)} danger onConfirm={async () => { await api(`/feedback/${del}`, { method: 'DELETE' }); reload() }}
         title={t('বার্তা মুছবেন?', 'Delete message?')} text={t('বার্তা ও ছবি স্থায়ীভাবে মুছে যাবে।', 'The message and its pictures are deleted for good.')} confirmLabel={t('মুছুন', 'Delete')} cancelLabel={t('বাতিল', 'Cancel')} />
+      <ImageViewer images={view?.images ?? []} start={view?.start ?? null} name={view?.name} onClose={() => setView(null)} />
     </Card>
   )
 }

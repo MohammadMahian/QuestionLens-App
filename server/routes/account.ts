@@ -6,8 +6,9 @@ import {
   hashPassword, verifyPassword, createSession, requireUser, findUserForLogin, toUser, endSessions, sessionToken, isSecure,
   type UserRow,
 } from '../auth.ts'
-import { limitsFor, ownLimits, freeLimits, usedToday, prices, paymentInfo, PLAN_MONTHS, packages, creditPacks, activePackage, creditsOf } from '../plan.ts'
+import { limitsFor, ownLimits, freeLimits, usedToday, prices, paymentInfo, PLAN_MONTHS, packages, creditPacks, activePackage, creditsOf, creditRate, creditMinTaka, CUSTOM_MAX_TAKA, takaToCredits, shareProgress, bn } from '../plan.ts'
 import { mailReady, sendMail, resetMail, codeMail, notifyPasswordChanged, notifyEmailChanged } from '../mail.ts'
+import { unseenNotices, markNoticeSeen } from '../notices.ts'
 
 export const account = Router()
 
@@ -247,7 +248,15 @@ account.get('/me/plan', requireUser, (req, res) => {
   const requests = (db.prepare('SELECT * FROM subscriptions WHERE user_id = ? ORDER BY id DESC LIMIT 20').all(u.id) as unknown as SubRow[]).map(subOut)
   const req2 = db.prepare('SELECT limit_request, limit_request_at FROM users WHERE id = ?').get(u.id) as { limit_request: string; limit_request_at: number | null }
   res.json({ limitRequest: req2.limit_request_at ? { note: req2.limit_request, at: req2.limit_request_at } : null, plan: u.plan, planKind: u.planKind, until: u.planUntil, limits: limitsFor(u.id), free: ownLimits(u.id), used: { ...usedToday(u.id), papers }, prices: prices(), payment: paymentInfo(), requests,
-    packages: packages(), creditPacks: creditPacks(), credits: creditsOf(u.id), package: activePackage(u.id) })
+    packages: packages(), creditPacks: creditPacks(), credits: creditsOf(u.id), package: activePackage(u.id),
+    creditRate: creditRate(), creditMin: creditMinTaka(), creditMax: CUSTOM_MAX_TAKA, share: u.role === 'admin' ? null : shareProgress(u.id) })
+})
+
+// ---------- one-time notices (e.g. payment approved) ----------
+account.get('/me/notices', requireUser, (req, res) => { res.json(unseenNotices(req.user!.id)) })
+account.post('/me/notices/:id/seen', requireUser, (req, res) => {
+  if (!markNoticeSeen(req.user!.id, Number(req.params.id))) return void res.status(404).json({ error: 'not_found' })
+  res.json({ ok: true })
 })
 
 /** A free teacher asks the admin for a higher free limit (one open request at a time). */
@@ -269,6 +278,11 @@ account.post('/me/subscribe', requireUser, (req, res) => {
     const p = packages().find((x) => x.id === String(req.body?.item))
     if (!p) return void res.status(400).json(bad('প্যাকেজ বাছাই করুন'))
     item = p.id; itemName = p.name; amount = p.prices[String(months)] ?? ''
+  } else if (kind === 'credits' && String(req.body?.item) === 'custom') {
+    // the teacher's own amount: the credits are worked out here from the taka, never taken from the browser
+    const min = creditMinTaka(), c = takaToCredits(req.body?.amount, creditRate(), min)
+    if (!c) return void res.status(400).json(bad(`৳${bn(min)} থেকে ৳${bn(CUSTOM_MAX_TAKA)} এর মধ্যে টাকার পরিমাণ লিখুন`))
+    item = 'custom'; itemName = 'নিজের মতো'; credits = c.credits; amount = String(c.taka)
   } else if (kind === 'credits') {
     const c = creditPacks().find((x) => x.id === String(req.body?.item))
     if (!c || !c.price) return void res.status(400).json(bad('ক্রেডিট প্যাক বাছাই করুন'))
