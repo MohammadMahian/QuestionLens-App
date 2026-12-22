@@ -6,13 +6,15 @@ import { api, errorText } from '../lib/api.ts'
 import { Badge, Button, Card, Field, Input, PasswordInput, Modal, Segmented, Spinner, Switch, Textarea, toast, cx } from '../components/ui.tsx'
 import { PAY_NAME, type PayMethod } from '../components/PayLogo.tsx'
 import { fmtDate } from '../lib/util.ts'
+import { planFeatures } from '../lib/planFeatures.ts'
+import { CUSTOM_MAX_TAKA } from '../../../shared/credits.ts'
 
 interface Sub { id: number; user_id: number; kind: string; item_name: string; credits: number; months: number; amount: string; method: string; sender: string; trx_id: string; status: string; note: string; created_at: number; decided_at: number | null; user_name: string; username: string; user_phone: string; plan_kind: string; plan_until: number | null }
 interface Settings {
   signupOpen: boolean; free_ai_per_day: string; free_images_per_day: string; free_papers: string
   price_1: string; price_6: string; price_12: string; pay_bkash: string; pay_nagad: string; pay_upay: string; pay_note: string
   site_url: string; mail_from: string; mail_user: string; mailPassSet: boolean; mailReady: boolean
-  packages: Pkg[]; credit_packs: Pack[]; credit_rate: string; credit_min_taka: string
+  packages: Pkg[]; credit_packs: Pack[]; credit_rate: string; credit_min_taka: string; share_runs_per_credit: string
 }
 interface Pkg { id: string; name: string; ai: number; images: number; papers: number; prices: Record<string, string> }
 interface Pack { id: string; credits: number; price: string }
@@ -154,7 +156,9 @@ function SettingsForm() {
         </div>
       </Card>
 
-      <OffersCard s={s} setS={setS} busy={busy === 'offers'} onSave={() => save('offers', { packages: s.packages, credit_packs: s.credit_packs, credit_rate: s.credit_rate, credit_min_taka: s.credit_min_taka })} />
+      <OffersCard s={s} setS={setS} busy={busy === 'offers'} onSave={() => save('offers', { packages: s.packages, credit_packs: s.credit_packs, credit_rate: s.credit_rate, credit_min_taka: s.credit_min_taka, share_runs_per_credit: s.share_runs_per_credit })} />
+
+      <TeacherPreview s={s} />
 
       <Card title={<span className="flex items-center gap-2"><Mail className="size-4.5 text-slate-400" />{t('ইমেইল (পাসওয়ার্ড রিসেটের জন্য)', 'Email (for password resets)')}</span>} className="xl:col-span-2">
         <div className="space-y-4 p-4">
@@ -194,6 +198,7 @@ function OffersCard({ s, setS, busy, onSave }: { s: Settings; setS: (v: Settings
   const setPkg = (i: number, p: Partial<Pkg>) => setS({ ...s, packages: s.packages.map((x, j) => (j === i ? { ...x, ...p } : x)) })
   const setPack = (i: number, p: Partial<Pack>) => setS({ ...s, credit_packs: s.credit_packs.map((x, j) => (j === i ? { ...x, ...p } : x)) })
   const n = (v: string) => Math.max(0, Math.floor(Number(v)) || 0)
+  const bad = creditError(s, t)
   return (
     <Card title={t('লিমিট প্যাকেজ ও ক্রেডিট', 'Limit packages & credits')} className="xl:col-span-2">
       <div className="space-y-5 p-4">
@@ -216,10 +221,15 @@ function OffersCard({ s, setS, busy, onSave }: { s: Settings; setS: (v: Settings
         <div className="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-800">
           <p className="text-sm text-slate-600 dark:text-slate-300">{t('ক্রেডিট: দৈনিক লিমিট শেষ হলে খরচ হয় — ১ বার AI = ১, ১টি ছবি/পাতা = ১। মেয়াদ নেই।', 'Credits: spent once the daily limit is used up — 1 AI use = 1, 1 picture/page = 1. They never expire.')}</p>
           {/* teachers can also type their own amount; the server works out the credits from these two numbers */}
-          <div className="grid gap-3 rounded-xl bg-slate-50 p-3 sm:grid-cols-[1fr_1fr_2fr] dark:bg-slate-800/50">
-            <Field label={t('১ টাকায় কত বার AI', 'AI uses per taka')}>{(id) => <Input id={id} inputMode="decimal" value={s.credit_rate} onChange={(e) => setS({ ...s, credit_rate: e.target.value.replace(/[^\d.০-৯]/g, '') })} />}</Field>
-            <Field label={t('নিজের মতো কিনতে সর্বনিম্ন (৳)', 'Own amount, at least (৳)')}>{(id) => <Input id={id} inputMode="numeric" value={s.credit_min_taka} onChange={(e) => setS({ ...s, credit_min_taka: e.target.value.replace(/[^\d০-৯]/g, '') })} />}</Field>
-            <p className="self-end pb-2 text-xs text-slate-500">{t('শিক্ষক নিজে টাকার পরিমাণ লিখে ক্রেডিট কিনতে পারেন (সর্বোচ্চ ৳১০,০০০)। ক্রেডিট = টাকা × হার। প্রতি ৫টি আলাদা AI ব্যবহারের প্রশ্ন শেয়ার করলে শিক্ষক ১ ক্রেডিট পান।', 'Teachers can type their own amount (up to ৳10,000). Credits = taka × rate. Sharing the questions of 5 different AI uses earns a teacher 1 credit.')}</p>
+          <div className="grid gap-3 rounded-xl bg-slate-50 p-3 sm:grid-cols-3 dark:bg-slate-800/50">
+            <Field label={t('১ টাকায় কত বার AI', 'AI uses per taka')} hint={t('০.০১ থেকে ১০০', '0.01 to 100')}>{(id) => <Input id={id} inputMode="decimal" value={s.credit_rate} onChange={(e) => setS({ ...s, credit_rate: e.target.value.replace(/[^\d.০-৯]/g, '') })} />}</Field>
+            <Field label={t('নিজের মতো কিনতে সর্বনিম্ন (৳)', 'Own amount, at least (৳)')} hint={t(`১ থেকে ${uiNum(CUSTOM_MAX_TAKA)}`, `1 to ${CUSTOM_MAX_TAKA}`)}>{(id) => <Input id={id} inputMode="numeric" value={s.credit_min_taka} onChange={(e) => setS({ ...s, credit_min_taka: e.target.value.replace(/[^\d০-৯]/g, '') })} />}</Field>
+            <Field label={t('শেয়ার পুরস্কার: কয়টি AI ব্যবহারে ১ ক্রেডিট', 'Share reward: AI uses per credit')} hint={t('০ = বন্ধ, সর্বোচ্চ ১০০', '0 = off, at most 100')}>{(id) => <Input id={id} inputMode="numeric" value={s.share_runs_per_credit} onChange={(e) => setS({ ...s, share_runs_per_credit: e.target.value.replace(/[^\d০-৯]/g, '') })} />}</Field>
+            <p className="text-xs text-slate-500 sm:col-span-3">{t(`শিক্ষক নিজে টাকার পরিমাণ লিখে ক্রেডিট কিনতে পারেন (সর্বোচ্চ ৳${uiNum(CUSTOM_MAX_TAKA)})। ক্রেডিট = টাকা × হার।`, `Teachers can type their own amount (up to ৳${CUSTOM_MAX_TAKA}). Credits = taka × rate.`)}{' '}
+              {Number(digits(s.share_runs_per_credit)) > 0
+                ? t(`প্রশ্ন ব্যাংকে ${uiNum(digits(s.share_runs_per_credit))}টি আলাদা AI ব্যবহারের প্রশ্ন শেয়ার করলে শিক্ষক ১ ক্রেডিট পান।`, `Sharing the questions of ${digits(s.share_runs_per_credit)} different AI uses earns a teacher 1 credit.`)
+                : t('শেয়ার পুরস্কার এখন বন্ধ — বন্ধ থাকার সময়ের শেয়ারে পরে ক্রেডিট হবে না।', 'The share reward is off — shares made while it is off never earn credits later.')}</p>
+            {bad && <p role="alert" className="text-sm font-medium text-red-600 sm:col-span-3">{bad}</p>}
           </div>
           <div className="grid gap-2 sm:grid-cols-3">
             {s.credit_packs.map((c, i) => (
@@ -232,7 +242,56 @@ function OffersCard({ s, setS, busy, onSave }: { s: Settings; setS: (v: Settings
           </div>
           {s.credit_packs.length < 6 && <Button size="sm" icon={<Plus className="size-4" />} onClick={() => setS({ ...s, credit_packs: [...s.credit_packs, { id: '', credits: 100, price: '' }] })}>{t('ক্রেডিট প্যাক যোগ করুন', 'Add credit pack')}</Button>}
         </div>
-        <Button variant="primary" loading={busy} onClick={onSave}>{t('সংরক্ষণ', 'Save')}</Button>
+        <Button variant="primary" loading={busy} disabled={!!bad} onClick={onSave}>{t('সংরক্ষণ', 'Save')}</Button>
+      </div>
+    </Card>
+  )
+}
+
+/** Bangla digits count the same as 0-9. */
+const digits = (v: string) => String(v ?? '').replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d))).trim()
+/** The same checks the server makes on the credit numbers, so a bad one is seen before saving. */
+function creditError(s: Settings, t: (bn: string, en: string) => string): string | null {
+  const rate = Number(digits(s.credit_rate)), min = Number(digits(s.credit_min_taka)), share = Number(digits(s.share_runs_per_credit))
+  if (!digits(s.credit_rate) || !(rate >= 0.01 && rate <= 100)) return t('১ টাকায় কত বার AI — ০.০১ থেকে ১০০ এর মধ্যে দিন', 'AI uses per taka must be 0.01 to 100')
+  if (!digits(s.credit_min_taka) || !Number.isInteger(min) || min < 1 || min > CUSTOM_MAX_TAKA) return t(`সর্বনিম্ন টাকা ১ থেকে ${uiNum(CUSTOM_MAX_TAKA)} এর মধ্যে পূর্ণ সংখ্যা দিন`, `The least amount must be a whole number from 1 to ${CUSTOM_MAX_TAKA}`)
+  if (!digits(s.share_runs_per_credit) || !Number.isInteger(share) || share < 0 || share > 100) return t('শেয়ার পুরস্কার ০ থেকে ১০০ এর মধ্যে পূর্ণ সংখ্যা দিন (০ = বন্ধ)', 'Share reward must be a whole number from 0 to 100 (0 = off)')
+  if (Math.floor(min * rate + 1e-9) < 1) return t('সর্বনিম্ন টাকায় অন্তত ১ ক্রেডিট হতে হবে — হার বা সর্বনিম্ন টাকা বাড়ান', 'The least amount must buy at least 1 credit — raise the rate or the amount')
+  return null
+}
+
+/** What teachers see on the subscription page, from the numbers in the form (before or after saving). */
+function TeacherPreview({ s }: { s: Settings }) {
+  const t = useT()
+  const price = (p: Record<string, string>) => (['1', '6', '12'] as const).filter((m) => p[m]).map((m) => t(`${uiNum(m)} মাস ৳${uiNum(p[m])}`, `${m} mo ৳${p[m]}`)).join(' · ') || t('দাম দেওয়া নেই — কেনা যাবে না', 'No price — not for sale')
+  const limits = (ai: number | string, img: number | string, papers: number | string) => t(`দিনে ${uiNum(ai)} বার AI · ${uiNum(img)}টি ছবি/পাতা · ${uiNum(papers)}টি প্রশ্নপত্র`, `${ai} AI uses · ${img} pictures/pages a day · ${papers} papers`)
+  const sharePer = Math.max(0, Math.floor(Number(digits(s.share_runs_per_credit))) || 0)
+  const groups = planFeatures(t, { rate: Number(digits(s.credit_rate)) || 1, minTaka: Number(digits(s.credit_min_taka)) || 1, sharePer })
+  const packs = s.credit_packs.filter((c) => c.price)
+  return (
+    <Card title={t('শিক্ষকরা যা দেখেন (সাবস্ক্রিপশন পাতা)', 'What teachers see (subscription page)')} className="xl:col-span-2"
+      actions={<a href="/#/plans" target="_blank" rel="noopener" className="text-sm font-medium text-brand-600 hover:underline">{t('পাতাটি খুলুন', 'Open the page')}</a>}>
+      <div className="grid gap-4 p-4 lg:grid-cols-2">
+        <div className="space-y-2 text-sm">
+          <p className="text-xs text-slate-500">{t('ফর্মে লেখা সংখ্যা থেকে দেখানো হচ্ছে — সংরক্ষণ না করা পর্যন্ত শিক্ষকরা পুরনোটাই দেখবেন।', 'Built from the numbers in the form — teachers see the saved ones until you save.')}</p>
+          <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-700">
+            <li className="px-3 py-2"><b>{t('ফ্রি', 'Free')}</b> — {limits(s.free_ai_per_day || 0, s.free_images_per_day || 0, s.free_papers || 0)}</li>
+            {s.packages.map((p, i) => <li key={p.id || i} className="px-3 py-2"><b>{p.name || t('নামহীন প্যাকেজ', 'Unnamed package')}</b> — {limits(p.ai, p.images, p.papers)}<span className="block text-xs text-slate-500">{price(p.prices)}</span></li>)}
+            <li className="px-3 py-2"><b>{t('আনলিমিটেড', 'Unlimited')}</b> — {t('দৈনিক সীমা নেই', 'No daily limits')}<span className="block text-xs text-slate-500">{price({ '1': s.price_1, '6': s.price_6, '12': s.price_12 })}</span></li>
+            <li className="px-3 py-2"><b>{t('ক্রেডিট', 'Credits')}</b> — {t(`১ টাকা = ${uiNum(digits(s.credit_rate) || '1')} বার AI; নিজের মতো সর্বনিম্ন ৳${uiNum(digits(s.credit_min_taka) || '1')}`, `1 taka = ${digits(s.credit_rate) || 1} AI uses; own amount from ৳${digits(s.credit_min_taka) || 1}`)}
+              <span className="block text-xs text-slate-500">{packs.length ? t(`তৈরি প্যাক: ${packs.map((c) => `${uiNum(c.credits)} = ৳${uiNum(c.price)}`).join(', ')}`, `Ready packs: ${packs.map((c) => `${c.credits} = ৳${c.price}`).join(', ')}`) : t('কোনো তৈরি প্যাক বিক্রিতে নেই', 'No ready pack on sale')}</span></li>
+            <li className="px-3 py-2"><b>{t('শেয়ার পুরস্কার', 'Share reward')}</b> — {sharePer ? t(`${uiNum(sharePer)}টি আলাদা AI ব্যবহারের প্রশ্ন শেয়ার = ১ ক্রেডিট`, `${sharePer} AI uses shared = 1 credit`) : t('বন্ধ', 'Off')}</li>
+          </ul>
+        </div>
+        <div className="space-y-3 text-sm">
+          <p className="text-xs text-slate-500">{t('সব প্ল্যানে এই সব সুবিধা আছে; তফাত শুধু দৈনিক সীমায়।', 'Every plan has all of these; only the daily limits differ.')}</p>
+          {groups.map((g) => (
+            <div key={g.title}>
+              <p className="font-semibold text-slate-600 dark:text-slate-300">{g.title}</p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5 text-slate-600 dark:text-slate-400">{g.items.map((f) => <li key={f.name}>{f.name}{f.detail && <span className="text-xs text-slate-500"> — {f.detail}</span>}</li>)}</ul>
+            </div>
+          ))}
+        </div>
       </div>
     </Card>
   )

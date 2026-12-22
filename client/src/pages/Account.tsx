@@ -23,7 +23,9 @@ export interface PlanInfo {
   package: { id: string; name: string; until: number } | null
   /** credits by the taka: AI uses for each taka, and the least and most for an amount of the teacher's own */
   creditRate?: number; creditMin?: number; creditMax?: number
-  /** share reward: AI uses whose questions were shared, credits earned, and uses left to the next credit (null for admins) */
+  /** the admin's share reward: AI uses whose questions are shared for 1 credit (0 = off) */
+  sharePerCredit?: number
+  /** share reward: AI uses whose questions were shared, credits earned, and uses left to the next credit (null for admins or when off) */
   share?: { runs: number; earned: number; perCredit: number; toNext: number } | null
   requests: { id: number; kind: string; itemName: string; credits: number; months: number; amount: string; method: string; trxId: string; status: string; note: string; createdAt: number }[]
 }
@@ -206,7 +208,7 @@ export function PlanCard({ plan, reload, noBuy = false }: { plan: PlanInfo; relo
   )
 }
 
-/** Share reward: questions from 5 different AI uses shared = 1 credit. One step per AI use counted so far. */
+/** Share reward: questions from the admin's number of different AI uses shared = 1 credit. One step per AI use counted so far. */
 function ShareReward({ share }: { share: NonNullable<PlanInfo['share']> }) {
   const t = useT()
   const done = share.perCredit - share.toNext

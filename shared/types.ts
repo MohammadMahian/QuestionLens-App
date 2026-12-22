@@ -51,6 +51,21 @@ export interface User {
   avatarAt?: number | null
 }
 
+/** Admin two-factor sign-in (authenticator app), from GET /api/admin/2fa. */
+export interface TwoFaStatus {
+  enabled: boolean
+  /** a secret was made but the first code has not been confirmed yet */
+  pendingSetup: boolean
+  /** unused recovery codes left */
+  recoveryLeft: number
+  /** the site setting: admins must turn it on before sensitive actions */
+  required: boolean
+  /** sensitive actions work without a new code until this time (ms), or null */
+  verifiedUntil: number | null
+}
+/** POST /api/login: an admin with 2FA gets this instead of a session, then sends the code to /api/login/2fa. */
+export interface Login2faStep { need2fa: true; token: string }
+
 export type ProviderKind = 'anthropic' | 'openai' | 'gemini' | 'custom'
 export interface ProviderInfo {
   id: number
@@ -62,6 +77,8 @@ export interface ProviderInfo {
   enabled: boolean
   isDefault: boolean
   hasKey: boolean
+  /** the saved key's last 4 characters only ("••••abcd"), so the admin can tell keys apart; never the key */
+  keyHint?: string
   /** set when the server switched the model off for failing too often */
   autoOffAt?: number | null
   autoOffReason?: string
@@ -73,6 +90,23 @@ export interface ProviderInfo {
   maxParallel: number
   /** calls to this model per minute (0 = no limit) */
   rpm: number
+  /** calls to this model in 24 hours (0 = no limit); when used up the model is skipped until old calls leave the 24 hours */
+  rpd: number
+  /** 'account': the limits are for the whole key (shared by every model of the same key and address), not this model alone */
+  limitScope: ProviderLimitScope
+}
+export type ProviderLimitScope = 'model' | 'account'
+/** One model's line right now, for the admin (GET /api/admin/ai/live). */
+export interface ProviderLive {
+  id: number
+  running: number
+  queued: number
+  lastMinute: number
+  last24h: number
+  limits: { maxParallel: number; rpm: number; rpd: number }
+  account: { running: number; queued: number; lastMinute: number; last24h: number; limits: { maxParallel: number; rpm: number; rpd: number }; dayFull: boolean; freesInSec: number; models: number } | null
+  skipped: 'off' | 'day_limit' | 'account_day_limit' | 'resting' | null
+  freesInSec: number
 }
 export type ProviderTier = 'free' | 'paid'
 export const PROVIDER_CATEGORIES = ['text', 'thinking', 'vision', 'fast', 'other'] as const

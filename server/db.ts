@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { createHash } from 'node:crypto'
 
 const file = process.env.QL_DB ?? 'data/questionlens.db'
 if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true })
@@ -250,6 +251,9 @@ db.exec(`CREATE TABLE IF NOT EXISTS avatars (
   // the line in front of each model: calls at the same time, and calls per minute (0 = no limit)
   if (!pcols.has('max_parallel')) db.exec(`ALTER TABLE providers ADD COLUMN max_parallel INTEGER NOT NULL DEFAULT 4;
       ALTER TABLE providers ADD COLUMN rpm INTEGER NOT NULL DEFAULT 0;`)
+  // calls per day (0 = no limit), and whether the limits are the model's own or shared by every model of one key
+  if (!pcols.has('rpd')) db.exec('ALTER TABLE providers ADD COLUMN rpd INTEGER NOT NULL DEFAULT 0')
+  if (!pcols.has('limit_scope')) db.exec("ALTER TABLE providers ADD COLUMN limit_scope TEXT NOT NULL DEFAULT 'model'")
   // share reward: each AI use gets a run id the server keeps; sharing the questions of 5 different uses earns 1 credit.
   // share_rewards holds every use that was counted, for ever, so the same use never counts twice.
   const ucols5 = new Set((db.prepare('PRAGMA table_info(ai_usage)').all() as { name: string }[]).map((c) => c.name))
@@ -280,6 +284,43 @@ db.exec(`CREATE TABLE IF NOT EXISTS avatars (
       seen_at INTEGER
     );
     CREATE INDEX IF NOT EXISTS user_notices_user ON user_notices(user_id, seen_at);`)
+  // admin two-factor sign-in with an authenticator app: the secret (encrypted), on/off, the last code step
+  // accepted (a code cannot be used twice) and the hashes of the one-time recovery codes
+  const ucols7 = new Set((db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name))
+  if (!ucols7.has('totp_enabled')) db.exec(`ALTER TABLE users ADD COLUMN totp_secret_enc TEXT;
+      ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE users ADD COLUMN totp_last_step INTEGER;
+      ALTER TABLE users ADD COLUMN recovery_codes TEXT NOT NULL DEFAULT '[]';`)
+  // sessions: when made and last used (admin sessions end after 12 hours, or 2 hours unused),
+  // and when the admin last typed a code (sensitive actions need one from the last 10 minutes)
+  const sescols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[]).map((c) => c.name))
+  if (!sescols.has('created_at')) {
+    db.exec(`ALTER TABLE sessions ADD COLUMN created_at INTEGER;
+      ALTER TABLE sessions ADD COLUMN last_seen INTEGER;
+      ALTER TABLE sessions ADD COLUMN totp_verified_at INTEGER;`)
+    db.prepare('UPDATE sessions SET created_at = ?, last_seen = ?').run(Date.now(), Date.now())
+  }
+  // sessions are kept by the sha256 of the cookie (auth.ts sessionId): sessions saved before that are hashed
+  // in place once, so everyone stays logged in and a copy of the database holds no usable session
+  const raw = db.prepare('SELECT token FROM sessions WHERE length(token) != 64').all() as { token: string }[]
+  if (raw.length) {
+    const up = db.prepare('UPDATE sessions SET token = ? WHERE token = ?')
+    db.exec('BEGIN')
+    try { for (const r of raw) up.run(createHash('sha256').update(r.token).digest('hex'), r.token); db.exec('COMMIT') } catch (e) { db.exec('ROLLBACK'); throw e }
+  }
+  // what admins did: who, what, to what, from where (never a key, password or code)
+  db.exec(`CREATE TABLE IF NOT EXISTS admin_audit (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      admin_id INTEGER,
+      action TEXT NOT NULL,
+      target TEXT NOT NULL DEFAULT '',
+      ip TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      detail TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE INDEX IF NOT EXISTS admin_audit_time ON admin_audit(created_at);
+    CREATE INDEX IF NOT EXISTS admin_audit_action ON admin_audit(action, created_at);
+    CREATE INDEX IF NOT EXISTS admin_audit_admin_ip ON admin_audit(admin_id, action, ip);`)
 }
 
 // Madrasa subjects (added after first release): insert the ones that are missing.

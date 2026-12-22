@@ -1,6 +1,8 @@
 // Reset the admin's username and password from the terminal (for a forgotten login).
 // Run from the project folder:  npm run reset-admin
 // Changes the first admin account (or creates one if none exists). Questions and papers are kept.
+// It also turns off that admin's two-factor sign-in (authenticator app): the recovery path for a lost phone.
+// Afterwards log in and set up the app again from Dashboard > Security (নিরাপত্তা).
 import { createInterface } from 'node:readline'
 import { db } from '../server/db.ts'
 import { hashPassword } from '../server/auth.ts'
@@ -38,9 +40,12 @@ if (pw.length < 6) { console.error('পাসওয়ার্ড অন্ত�
 if (pw !== pw2) { console.error('দুটি পাসওয়ার্ড মিলছে না।'); process.exit(1) }
 
 if (target) {
-  db.prepare('UPDATE users SET username = ?, password_hash = ?, active = 1 WHERE id = ?').run(username, hashPassword(pw), target.id)
+  // also turns off two-factor sign-in: this is the way back in when the phone with the authenticator app is
+  // lost and the recovery codes are gone (it needs access to the server, which an attacker on the web does not have)
+  db.prepare("UPDATE users SET username = ?, password_hash = ?, active = 1, totp_secret_enc = NULL, totp_enabled = 0, totp_last_step = NULL, recovery_codes = '[]' WHERE id = ?").run(username, hashPassword(pw), target.id)
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(target.id) // log out old sessions
 } else {
   db.prepare("INSERT INTO users (username, name, password_hash, role, active, created_at) VALUES (?, ?, ?, 'admin', 1, ?)").run(username, 'Admin', hashPassword(pw), Date.now())
 }
 console.log(`\nহয়ে গেছে। এখন ইউজারনেম "${username}" ও নতুন পাসওয়ার্ড দিয়ে /admin-এ লগইন করুন।`)
+if (target) console.log('দুই-ধাপের যাচাই (Authenticator অ্যাপ) বন্ধ করা হয়েছে — লগইনের পর ড্যাশবোর্ড ▸ নিরাপত্তা থেকে আবার চালু করুন।')

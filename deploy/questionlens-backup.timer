@@ -1,0 +1,11 @@
+[Unit]
+Description=QuestionLens backup every day at 03:30 Bangladesh time
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 Asia/Dhaka
+# if the VPS was off at 03:30, run once when it comes back
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

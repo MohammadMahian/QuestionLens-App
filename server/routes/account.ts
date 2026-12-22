@@ -6,7 +6,7 @@ import {
   hashPassword, verifyPassword, createSession, requireUser, findUserForLogin, toUser, endSessions, sessionToken, isSecure,
   type UserRow,
 } from '../auth.ts'
-import { limitsFor, ownLimits, freeLimits, usedToday, prices, paymentInfo, PLAN_MONTHS, packages, creditPacks, activePackage, creditsOf, creditRate, creditMinTaka, CUSTOM_MAX_TAKA, takaToCredits, shareProgress, bn } from '../plan.ts'
+import { limitsFor, ownLimits, freeLimits, usedToday, prices, paymentInfo, PLAN_MONTHS, packages, creditPacks, activePackage, creditsOf, creditRate, creditMinTaka, CUSTOM_MAX_TAKA, takaToCredits, shareProgress, shareRunsPerCredit, bn } from '../plan.ts'
 import { mailReady, sendMail, resetMail, codeMail, notifyPasswordChanged, notifyEmailChanged } from '../mail.ts'
 import { unseenNotices, markNoticeSeen } from '../notices.ts'
 
@@ -80,6 +80,8 @@ const sha = (s: string) => createHash('sha256').update(s).digest('hex')
 function siteUrl(req: Request): string | null {
   const set = (getSetting('site_url') || process.env.QL_SITE_URL || '').replace(/\/+$/, '')
   if (/^https?:\/\/[^\s/]+$/i.test(set)) return set
+  // a live site sends no reset link until its address is set (never one built from the request)
+  if (process.env.NODE_ENV === 'production') return null
   const host = String(req.headers.host ?? '')
   return /^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i.test(host) ? `http://${host}` : null
 }
@@ -249,7 +251,7 @@ account.get('/me/plan', requireUser, (req, res) => {
   const req2 = db.prepare('SELECT limit_request, limit_request_at FROM users WHERE id = ?').get(u.id) as { limit_request: string; limit_request_at: number | null }
   res.json({ limitRequest: req2.limit_request_at ? { note: req2.limit_request, at: req2.limit_request_at } : null, plan: u.plan, planKind: u.planKind, until: u.planUntil, limits: limitsFor(u.id), free: ownLimits(u.id), used: { ...usedToday(u.id), papers }, prices: prices(), payment: paymentInfo(), requests,
     packages: packages(), creditPacks: creditPacks(), credits: creditsOf(u.id), package: activePackage(u.id),
-    creditRate: creditRate(), creditMin: creditMinTaka(), creditMax: CUSTOM_MAX_TAKA, share: u.role === 'admin' ? null : shareProgress(u.id) })
+    creditRate: creditRate(), creditMin: creditMinTaka(), creditMax: CUSTOM_MAX_TAKA, sharePerCredit: shareRunsPerCredit(), share: u.role === 'admin' ? null : shareProgress(u.id) })
 })
 
 // ---------- one-time notices (e.g. payment approved) ----------

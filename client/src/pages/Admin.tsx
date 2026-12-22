@@ -3,7 +3,8 @@ import { EmailVerify } from '../components/EmailVerify.tsx'
 import { LayoutDashboard, Bell, Users, Bot, Brain, ListTree, Activity, Plus, Trash2, Pencil, PlugZap, Star, Download, Upload, Check, RefreshCw, Sigma, ChevronRight, ShieldCheck, LogOut, UserRound, Library, Search, ChevronUp, ChevronDown, MessageSquareWarning, Menu, KeyRound, Copy, Eye, EyeOff, Crown } from 'lucide-react'
 import { PlansTab } from './AdminPlans.tsx'
 import { AdminNotices, NoticesPage } from '../components/AdminNotices.tsx'
-import { Q_TYPES, PROVIDER_CATEGORIES, type ProviderTier, type ProviderCategory, type Question, type MemoryCorrection, type MemoryExample, type MemoryRule, type ProviderInfo, type ProviderKind, type TaxonomyItem, type Role } from '../../../shared/types.ts'
+import { SecurityCard, StepUpPrompt, TwoFaBanner } from '../components/AdminSecurity.tsx'
+import { Q_TYPES, PROVIDER_CATEGORIES, type ProviderTier, type ProviderCategory, type Question, type MemoryCorrection, type MemoryExample, type MemoryRule, type ProviderInfo, type ProviderLive, type ProviderKind, type TaxonomyItem, type Role } from '../../../shared/types.ts'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { useAuth, isMixedSubject } from '../store/auth.ts'
 import { api, errorText } from '../lib/api.ts'
@@ -182,6 +183,7 @@ export function AdminPage() {
         {tab === 'usage' && <UsageTab />}
         {tab === 'feedback' && <FeedbackTab />}
       </main>
+      <StepUpPrompt />
     </div>
   )
 }
@@ -310,6 +312,7 @@ function Dashboard() {
   }
   return (
     <div className="space-y-4">
+      <TwoFaBanner />
       <EmailVerify />
       <AdminNotices />
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
@@ -365,7 +368,86 @@ function Dashboard() {
           <p className="text-sm text-slate-500">{t('কোনো শিক্ষকের আলাদা সীমা দিলে সেটাই প্রযোজ্য হবে।', "A teacher's own limit, when set, overrides this.")}</p>
         </div>
       </Card>
+      <SpendCapCard />
+      <SecurityCard />
+      <AuditLogCard />
     </div>
+  )
+}
+
+// ---------- spend guard: all AI calls of the whole site in one day ----------
+function SpendCapCard() {
+  const t = useT()
+  const lang = useUi((s) => s.lang)
+  const [s, reload] = useLoad<{ cap: number; used: number; level: 0 | 80 | 100 }>('/admin/spend')
+  const [cap, setCap] = useState('')
+  useEffect(() => { if (s) setCap(String(s.cap)) }, [s])
+  if (!s) return null
+  const save = async () => {
+    try { await api('/admin/settings', { method: 'PUT', body: { ai_daily_call_cap: cap.trim() || '0' } }); toast(t('সংরক্ষিত', 'Saved')); reload() } catch (e) { toast(errorText(e, lang), 'error') }
+  }
+  const pct = s.cap ? Math.min(100, Math.round((s.used / s.cap) * 100)) : 0
+  return (
+    <Card title={t('সারা সাইটের দৈনিক AI কল সীমা', 'Daily AI cap for the whole site')}>
+      <div className="space-y-3 p-4">
+        <p className="text-sm text-slate-500">{t('সব মডেল মিলিয়ে আজ মোট কতবার AI ডাকা যাবে (ব্যর্থ চেষ্টাও গোনা হয়)। পেইড API key-এর খরচ আটকে রাখে। ৮০% ও ১০০% হলে অ্যাডমিনদের ইমেইল যায়; ১০০% হলে আগামীকাল পর্যন্ত নতুন AI কাজ বন্ধ থাকে। ০ = সীমা নেই।', 'How many AI calls all models together may make today (failed tries count too). It caps what paid API keys can cost. Admins get an email at 80% and 100%; at 100% new AI runs stop until tomorrow. 0 = no cap.')}</p>
+        <p className="text-sm">{t('আজ ব্যবহার:', 'Used today:')} <b className="tabular-nums">{uiNum(s.used)}</b>{s.cap ? <> / <span className="tabular-nums">{uiNum(s.cap)}</span></> : <> · {t('সীমা নেই', 'no cap')}</>}
+          {s.level === 100 && <Badge color="red" className="ml-2">{t('সীমা শেষ', 'Cap reached')}</Badge>}{s.level === 80 && <Badge color="amber" className="ml-2">{t('৮০% পার', 'Over 80%')}</Badge>}</p>
+        {s.cap > 0 && <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800"><div className={cx('h-2 rounded-full', s.level === 100 ? 'bg-red-500' : s.level === 80 ? 'bg-amber-500' : 'bg-brand-500')} style={{ width: `${pct}%` }} /></div>}
+        <div className="flex flex-wrap items-end gap-3">
+          <Field label={t('দিনে সর্বোচ্চ AI কল (০ = সীমা নেই)', 'Most AI calls per day (0 = no cap)')}>{(id) => <Input id={id} type="number" min={0} className="w-40" value={cap} onChange={(e) => setCap(e.target.value)} />}</Field>
+          <Button variant="primary" onClick={save}>{t('সংরক্ষণ', 'Save')}</Button>
+        </div>
+      </div>
+    </Card>
+  )
+}
+
+// ---------- audit log: what admins did ----------
+interface AuditRow { id: number; adminId: number | null; adminName: string | null; action: string; target: string; ip: string; createdAt: number; detail: Record<string, unknown> }
+const AUDIT_LABEL: Record<string, [string, string]> = {
+  login_ok: ['লগইন', 'Login'], login_fail: ['ভুল পাসওয়ার্ড', 'Wrong password'], login_2fa_fail: ['লগইনে ভুল কোড', 'Wrong login code'],
+  '2fa_setup': ['২-ধাপ সেটআপ শুরু', '2FA setup started'], '2fa_enable': ['২-ধাপ চালু', '2FA on'], '2fa_disable': ['২-ধাপ বন্ধ', '2FA off'], '2fa_fail': ['ভুল ২-ধাপ কোড', 'Wrong 2FA code'], '2fa_recovery_codes': ['নতুন রিকভারি কোড', 'New recovery codes'],
+  provider_create: ['AI মডেল যোগ', 'AI model added'], provider_update: ['AI মডেল বদল', 'AI model changed'], provider_key_change: ['API key বদল', 'API key changed'], provider_delete: ['AI মডেল মোছা', 'AI model deleted'], provider_order: ['মডেলের ক্রম', 'Model order'],
+  user_create: ['ব্যবহারকারী তৈরি', 'User created'], user_update: ['ব্যবহারকারী বদল', 'User changed'], user_delete: ['ব্যবহারকারী মোছা', 'User deleted'],
+  payment_approve: ['পেমেন্ট অনুমোদন', 'Payment approved'], payment_reject: ['পেমেন্ট বাতিল', 'Payment rejected'],
+  settings_change: ['সেটিংস বদল', 'Settings changed'], mail_settings: ['ইমেইল সেটিংস', 'Mail settings'], payment_settings: ['পেমেন্ট সেটিংস', 'Payment settings'], memory_import: ['মেমোরি ইমপোর্ট', 'Memory import'],
+}
+const AUDIT_RED = new Set(['login_fail', 'login_2fa_fail', '2fa_fail', '2fa_disable', 'provider_key_change', 'provider_delete', 'user_delete'])
+
+function AuditLogCard() {
+  const t = useT()
+  const lang = useUi((s) => s.lang)
+  const [action, setAction] = useState('')
+  const [data, reload] = useLoad<{ rows: AuditRow[]; actions: string[] }>(`/admin/audit${action ? `?action=${encodeURIComponent(action)}` : ''}`)
+  const label = (a: string) => (AUDIT_LABEL[a] ?? [a, a])[lang === 'bn' ? 0 : 1]
+  const [limit, more] = useMore(data?.rows.length ?? 0, 30, action)
+  return (
+    <Card title={t('অডিট লগ', 'Audit log')} actions={<>
+      <Select aria-label={t('কাজের ধরন', 'Action')} value={action} onChange={(e) => setAction(e.target.value)}>
+        <option value="">{t('সব কাজ', 'All actions')}</option>
+        {(data?.actions ?? []).map((a) => <option key={a} value={a}>{label(a)}</option>)}
+      </Select>
+      <IconButton label={t('আবার লোড', 'Reload')} onClick={reload}><RefreshCw className="size-4" /></IconButton>
+    </>}>
+      {!data ? <div className="grid place-items-center py-10"><Spinner /></div> : data.rows.length === 0 ? <Empty icon={<ShieldCheck className="size-5" />} title={t('এখনো কিছু লেখা হয়নি', 'Nothing recorded yet')} /> : (<>
+        <p className="px-4 pt-3 text-xs text-slate-500">{t('অ্যাডমিনরা কী করেছেন — শেষ ২০০টি। কোনো key, পাসওয়ার্ড বা কোড এখানে রাখা হয় না।', 'What admins did — the latest 200. No key, password or code is ever kept here.')}</p>
+        <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+          {data.rows.slice(0, limit).map((r) => (
+            <li key={r.id} className="px-4 py-2.5 text-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge color={AUDIT_RED.has(r.action) ? 'red' : 'slate'}>{label(r.action)}</Badge>
+                <span className="font-medium">{r.adminName ?? '—'}</span>
+                {r.target && <span className="text-slate-500">#{r.target}</span>}
+                <span className="ml-auto whitespace-nowrap text-xs text-slate-500">{fmtDate(r.createdAt, lang)} · <code>{r.ip || '—'}</code></span>
+              </div>
+              {r.detail && Object.keys(r.detail).length > 0 && <p className="mt-0.5 line-clamp-2 break-all font-mono text-xs text-slate-500">{JSON.stringify(r.detail)}</p>}
+            </li>
+          ))}
+        </ul>
+        {more}
+      </>)}
+    </Card>
   )
 }
 
@@ -555,10 +637,47 @@ const CAT_LABEL: Record<ProviderCategory, [string, string]> = {
   vision: ['ছবি থেকে লেখা', 'Image to text'], fast: ['দ্রুত ও হালকা', 'Fast and light'], other: ['অন্যান্য', 'Other'],
 }
 
+/** Hours and minutes in words, for "opens again in …". */
+function waitText(sec: number, t: ReturnType<typeof useT>) {
+  const h = Math.floor(sec / 3600), m = Math.max(1, Math.ceil((sec % 3600) / 60))
+  return h ? t(`${uiNum(h)} ঘণ্টা ${uiNum(m)} মিনিট`, `${h} h ${m} min`) : t(`${uiNum(m)} মিনিট`, `${m} min`)
+}
+
+/** One model's line now: calls running and waiting, calls in the last minute and 24 hours against the limits, and why it is skipped. */
+function ProviderLiveLine({ l }: { l: ProviderLive }) {
+  const t = useT()
+  const of = (n: number, max: number) => (max ? `${uiNum(n)}/${uiNum(max)}` : uiNum(n))
+  return (
+    <div className="mt-1 space-y-0.5 text-xs text-slate-600 dark:text-slate-300">
+      <p className="flex flex-wrap items-center gap-1.5">
+        <span>{t(`এখন চলছে ${uiNum(l.running)} · লাইনে ${uiNum(l.queued)} · শেষ ১ মিনিটে ${of(l.lastMinute, l.limits.rpm)} · ২৪ ঘণ্টায় ${of(l.last24h, l.limits.rpd)}`, `Running ${l.running} · in line ${l.queued} · last minute ${of(l.lastMinute, l.limits.rpm)} · 24 h ${of(l.last24h, l.limits.rpd)}`)}</span>
+        {(l.skipped === 'day_limit' || l.skipped === 'account_day_limit') && (
+          <Badge color="red">{l.skipped === 'day_limit' ? t('আজকের কলের সীমা শেষ — বাদ যাচ্ছে', 'Daily calls used up — skipped') : t('অ্যাকাউন্টের আজকের সীমা শেষ — বাদ যাচ্ছে', 'Account daily calls used up — skipped')}{l.freesInSec > 0 && <> · {t('খুলবে', 'opens in')} {waitText(l.freesInSec, t)}</>}</Badge>)}
+        {l.skipped === 'resting' && <Badge color="amber">{t('বিশ্রামে', 'Resting')}{l.freesInSec > 0 && <> · {waitText(l.freesInSec, t)}</>}</Badge>}
+      </p>
+      {l.account && (
+        <p>{t(`পুরো অ্যাকাউন্ট (${uiNum(l.account.models)}টি মডেল): চলছে ${uiNum(l.account.running)}/${uiNum(l.account.limits.maxParallel)} · লাইনে ${uiNum(l.account.queued)} · শেষ ১ মিনিটে ${of(l.account.lastMinute, l.account.limits.rpm)} · ২৪ ঘণ্টায় ${of(l.account.last24h, l.account.limits.rpd)}`,
+          `Whole account (${l.account.models} models): running ${l.account.running}/${l.account.limits.maxParallel} · in line ${l.account.queued} · last minute ${of(l.account.lastMinute, l.account.limits.rpm)} · 24 h ${of(l.account.last24h, l.account.limits.rpd)}`)}</p>)}
+    </div>
+  )
+}
+
 function ProvidersTab() {
   const t = useT()
   const lang = useUi((s) => s.lang)
   const [list, reload] = useLoad<ProviderInfo[]>('/admin/providers')
+  // each model's line now, asked again every 5 s while this section is open (not while the tab is hidden)
+  const [live, setLive] = useState<Map<number, ProviderLive>>(new Map())
+  useEffect(() => {
+    let stop = false
+    const get = () => {
+      if (document.hidden) return
+      api<ProviderLive[]>('/admin/ai/live').then((r) => { if (!stop) setLive(new Map(r.map((x) => [x.id, x]))) }).catch(() => {})
+    }
+    get()
+    const timer = setInterval(get, 5000)
+    return () => { stop = true; clearInterval(timer) }
+  }, [])
   const L = (x: [string, string]) => (lang === 'bn' ? x[0] : x[1])
   const [form, setForm] = useState<PForm | null>(null)
   const [models, setModels] = useState<string[]>([])
@@ -639,9 +758,10 @@ function ProvidersTab() {
                     <li key={p.id} className={cx('flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3', !p.enabled && 'opacity-60')}>
                       <span className="grid size-7 shrink-0 place-items-center rounded-md bg-slate-100 text-sm font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">{uiNum(order.get(p.id) ?? 0)}</span>
                       <div className="min-w-0 flex-1 basis-48">
-                        <p className="flex flex-wrap items-center gap-1.5 font-medium">{p.name}{p.isDefault && <Badge color="brand"><Star className="size-3" />{t('ডিফল্ট', 'Default')}</Badge>}<Badge color={p.tier === 'paid' ? 'amber' : 'green'}>{p.tier === 'paid' ? t('পেইড', 'Paid') : t('ফ্রি', 'Free')}</Badge>{p.vision && <Badge>{t('ছবি পড়ে', 'Reads images')}</Badge>}{!p.hasKey && <Badge color="amber">{t('key নেই', 'No key')}</Badge>}{p.autoOffAt && <Badge color="red">{t('অটো বন্ধ', 'Auto-off')}: {p.autoOffReason}</Badge>}</p>
+                        <p className="flex flex-wrap items-center gap-1.5 font-medium">{p.name}{p.isDefault && <Badge color="brand"><Star className="size-3" />{t('ডিফল্ট', 'Default')}</Badge>}<Badge color={p.tier === 'paid' ? 'amber' : 'green'}>{p.tier === 'paid' ? t('পেইড', 'Paid') : t('ফ্রি', 'Free')}</Badge>{p.vision && <Badge>{t('ছবি পড়ে', 'Reads images')}</Badge>}{!p.hasKey && <Badge color="amber">{t('key নেই', 'No key')}</Badge>}{p.hasKey && p.keyHint && <Badge><span className="font-mono">key {p.keyHint}</span></Badge>}{p.autoOffAt && <Badge color="red">{t('অটো বন্ধ', 'Auto-off')}: {p.autoOffReason}</Badge>}</p>
                         <p className="break-all text-sm text-slate-500">{KIND_LABEL[p.kind]} · <code className="text-xs">{p.model}</code>{p.baseUrl && <> · <span className="text-xs">{p.baseUrl}</span></>}</p>
-                        <p className="text-xs text-slate-500">{t(`একসাথে ${uiNum(p.maxParallel)}টি কল · মিনিটে ${p.rpm ? uiNum(p.rpm) + 'টি' : 'সীমা নেই'}`, `${p.maxParallel} at once · ${p.rpm ? p.rpm + ' per minute' : 'no per-minute limit'}`)}</p>
+                        <p className="text-xs text-slate-500">{t(`একসাথে ${uiNum(p.maxParallel)}টি কল · মিনিটে ${p.rpm ? uiNum(p.rpm) + 'টি' : 'সীমা নেই'} · দিনে ${p.rpd ? uiNum(p.rpd) + 'টি' : 'সীমা নেই'}`, `${p.maxParallel} at once · ${p.rpm ? p.rpm + ' per minute' : 'no per-minute limit'} · ${p.rpd ? p.rpd + ' per day' : 'no daily limit'}`)}{p.limitScope === 'account' && <> · <Badge>{t('সীমা পুরো অ্যাকাউন্টে', 'Account-wide limits')}</Badge></>}</p>
+                        {live.get(p.id) && <ProviderLiveLine l={live.get(p.id)!} />}
                       </div>
                       {/* actions: own row on phones */}
                       <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto">
@@ -677,9 +797,9 @@ function ProvidersTab() {
                 {(Object.keys(KIND_LABEL) as ProviderKind[]).map((k) => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}
               </Select>)}</Field>
             <Field label={t('নাম', 'Name')}>{(id) => <Input id={id} value={form.name ?? ''} onChange={(e) => setForm({ ...form, name: e.target.value })} />}</Field>
-            {form.kind === 'custom' && <Field label="Base URL" hint={t('যেমন: https://openrouter.ai/api/v1 বা http://localhost:11434/v1', 'e.g. https://openrouter.ai/api/v1 or http://localhost:11434/v1')}>{(id) => <Input id={id} value={form.baseUrl ?? ''} onChange={(e) => setForm({ ...form, baseUrl: e.target.value })} />}</Field>}
+            {form.kind === 'custom' && <Field label="Base URL" hint={t('যেমন: https://openrouter.ai/api/v1 — শুধু https:// ঠিকানা চলে', 'e.g. https://openrouter.ai/api/v1 — only https:// addresses work')}>{(id) => <Input id={id} value={form.baseUrl ?? ''} onChange={(e) => setForm({ ...form, baseUrl: e.target.value })} />}</Field>}
             <Field label="API key" hint={form.id ? t('নতুন key দিলে আগেরটা বদলাবে। খালি রাখলে আগেরটাই থাকবে।', 'A new key replaces the old one. Leave empty to keep it.') : t('key সার্ভারে এনক্রিপ্ট করে রাখা হয়, শিক্ষকরা দেখতে পান না।', 'The key is stored encrypted on the server; teachers never see it.')}>
-              {(id) => <PasswordInput id={id} autoComplete="new-password" value={form.apiKey ?? ''} placeholder={form.hasKey ? '••••••••' : ''} onChange={(e) => setForm({ ...form, apiKey: e.target.value })} />}</Field>
+              {(id) => <PasswordInput id={id} autoComplete="new-password" value={form.apiKey ?? ''} placeholder={form.hasKey ? form.keyHint || '••••••••' : ''} onChange={(e) => setForm({ ...form, apiKey: e.target.value })} />}</Field>
             <Field label={t('মডেল', 'Model')}>{(id) => (
               <div className="flex gap-2">
                 <Input id={id} list="model-list" value={form.model ?? ''} onChange={(e) => setForm({ ...form, model: e.target.value })} />
@@ -692,10 +812,13 @@ function ProvidersTab() {
               <Field label={t('কাজের ধরন', 'Task')}>{(id) => <Select id={id} value={form.category ?? 'text'} onChange={(e) => setForm({ ...form, category: e.target.value as ProviderCategory })}>{PROVIDER_CATEGORIES.map((c) => <option key={c} value={c}>{L(CAT_LABEL[c])}</option>)}</Select>}</Field>
             </div>
             <p className="-mt-1 text-xs text-slate-500">{t('শুধু অ্যাডমিন প্যানেলে সাজিয়ে রাখার জন্য। শিক্ষকদের ব্যবহারের সীমা বদলায় না।', 'Only for organising the admin panel. Teacher limits do not change.')}</p>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
               <Field label={t('একসাথে কতটি কল', 'Calls at once')} hint={t('১–১০০। বেশি হলে শিক্ষকেরা লাইনে অপেক্ষা করবেন।', '1-100. More wait in line.')}>{(id) => <Input id={id} type="number" min={1} max={100} value={form.maxParallel ?? 4} onChange={(e) => setForm({ ...form, maxParallel: e.target.value === '' ? undefined : Number(e.target.value) })} />}</Field>
               <Field label={t('মিনিটে কতটি কল', 'Calls per minute')} hint={t('০ = সীমা নেই।', '0 = no limit.')}>{(id) => <Input id={id} type="number" min={0} max={10000} value={form.rpm ?? 0} onChange={(e) => setForm({ ...form, rpm: e.target.value === '' ? undefined : Number(e.target.value) })} />}</Field>
+              <Field label={t('দিনে কলের সীমা', 'Calls per day')} hint={t('০ = সীমা নেই। শেষ হলে মডেলটি বাদ যায়, ২৪ ঘণ্টার পুরোনো কল সরলে আবার চলে।', '0 = no limit. When used up the model is skipped until calls older than 24 hours drop off.')}>{(id) => <Input id={id} type="number" min={0} max={1000000} value={form.rpd ?? 0} onChange={(e) => setForm({ ...form, rpd: e.target.value === '' ? undefined : Number(e.target.value) })} />}</Field>
             </div>
+            <Switch checked={form.limitScope === 'account'} onChange={(v) => setForm({ ...form, limitScope: v ? 'account' : 'model' })} label={t('সীমা পুরো অ্যাকাউন্টে (একই কী-এর সব মডেল মিলে)', 'Limits for the whole account (all models of the same key together)')}
+              description={t('যেমন OpenRouter ফ্রি: একই key-এর সব ফ্রি মডেল মিলে মিনিটে ২০ ও দিনে ৫০ (বা ১০০০)। একই ঠিকানা ও key-এর মডেলগুলোর মধ্যে সবচেয়ে ছোট সীমাটা সবার জন্য খাটে।', 'E.g. OpenRouter free: 20 a minute and 50 (or 1000) a day across all free models of one key. Models with the same address and key share the smallest limit set on any of them.')} />
             <p className="-mt-1 text-xs text-slate-500">{t('ফ্রি key-এর আনুমানিক সীমা: Gemini ফ্রি মিনিটে ~১০, Groq ফ্রি ~৩০, OpenRouter ফ্রি ~২০। পেইড key-এ অনেক বেশি।', 'Rough free-key limits: free Gemini ~10/min, Groq free ~30/min, OpenRouter free ~20/min. Paid keys allow much more.')}</p>
             <Switch checked={form.vision !== false} onChange={(v) => setForm({ ...form, vision: v })} label={t('ছবি পড়তে পারে', 'Can read images')} description={t('ছবি বিশ্লেষণে লাগবে', 'Needed for photo analysis')} />
           </div>

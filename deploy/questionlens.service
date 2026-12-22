@@ -1,0 +1,61 @@
+# systemd unit for QuestionLens.
+# Install:  sudo cp deploy/questionlens.service /etc/systemd/system/
+#           sudo systemctl daemon-reload && sudo systemctl enable --now questionlens
+# Paths assume the app is cloned to /srv/questionlens/app and runs as the system user "questionlens".
+
+[Unit]
+Description=QuestionLens (Node server)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=questionlens
+Group=questionlens
+WorkingDirectory=/srv/questionlens/app
+EnvironmentFile=/etc/questionlens/questionlens.env
+# Chrome (PDF export) writes small files under $HOME: point it at the private /tmp.
+Environment=HOME=/tmp XDG_CONFIG_HOME=/tmp XDG_CACHE_HOME=/tmp
+ExecStart=/usr/bin/node server/index.ts
+Restart=always
+RestartSec=3
+TimeoutStopSec=30
+UMask=0077
+
+# ---- limits ----
+# 4 GB VPS: 3G. 8 GB VPS: 6G. The app is killed and restarted if it goes over.
+MemoryMax=3G
+TasksMax=4096
+LimitNOFILE=65536
+
+# ---- hardening ----
+NoNewPrivileges=true
+ProtectSystem=strict
+# The only folder the app may write to (database, WAL files, secret.key if QL_SECRET is unset).
+ReadWritePaths=/srv/questionlens/app/data
+PrivateTmp=true
+ProtectHome=true
+ProtectProc=invisible
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RemoveIPC=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+# Chrome needs AF_NETLINK; everything else is plain TCP and local sockets.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Deliberately NOT set (they break headless Chrome used for PDF export):
+#   MemoryDenyWriteExecute (V8 JIT), RestrictNamespaces and PrivateUsers (Chrome sandbox),
+#   PrivateDevices (Chrome needs /dev/shm).
+
+[Install]
+WantedBy=multi-user.target

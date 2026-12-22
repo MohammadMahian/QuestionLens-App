@@ -5,16 +5,17 @@ import { createHash } from 'node:crypto'
 import { checkAiLimits, reserveAi } from '../plan.ts'
 import { mailReady } from '../mail.ts'
 import { decrypt, requireUser } from '../auth.ts'
-import { callAi, AiError, type AiImage } from '../ai/providers.ts'
+import { callAi, AiError, redactSecrets, type AiImage } from '../ai/providers.ts'
+import { spendBlocked, forgetSpendCount } from '../spend.ts'
 import { STYLE_BY_ID } from '../../shared/qstyles.ts'
 import { buildSystem, copySystem, generateText, analyzeText, copyText, improveText, docText, webFacts } from '../ai/prompt.ts'
 import { research, type GeminiKey, type ResearchInput, type WebSource } from '../ai/research.ts'
-import { gateFor, GateBusy, TeacherRuns, DoneJobs } from '../ai/gate.ts'
+import { gateFor, groupLimits, dayCount, GateBusy, TeacherRuns, DoneJobs, type ModelGate, type GateLimits, type LineStats } from '../ai/gate.ts'
 import type { AiTask, DocRequest, GenerateRequest, ImproveAction, Question } from '../../shared/types.ts'
 
 export const ai = Router()
 
-interface PRow { id: number; name: string; kind: 'anthropic' | 'openai' | 'gemini' | 'custom'; base_url: string; api_key_enc: string; model: string; vision: number; enabled: number; is_default: number; max_parallel: number; rpm: number }
+interface PRow { id: number; name: string; kind: 'anthropic' | 'openai' | 'gemini' | 'custom'; base_url: string; api_key_enc: string; model: string; vision: number; enabled: number; is_default: number; max_parallel: number; rpm: number; rpd: number; limit_scope: string }
 
 // ---------- automatic model switching ----------
 // A model that just failed rests for a while; the next one in line takes the job.
@@ -30,11 +31,48 @@ const AGAIN_MS = 1500 // a short pause before the same model is asked again
 const WAIT_SEC = 30
 const WAIT_CAP_MS = 120_000
 
-/** Providers to try, in order: the chosen one (or the default) first, then every other enabled one. */
-function candidates(id: unknown, needVision: boolean): PRow[] {
-  const rows = (db.prepare('SELECT * FROM providers WHERE enabled = 1 ORDER BY is_default DESC, priority, id').all() as unknown as PRow[])
-    .filter((r) => !needVision || r.vision)
-  if (!rows.length) throw new AiError('no_provider', needVision ? 'ছবি পড়তে পারে এমন কোনো AI চালু নেই' : 'কোনো AI চালু নেই')
+// ---------- the line in front of each model, and limits shared by one account ----------
+const limitsOf = (r: PRow): Partial<GateLimits> => ({ maxParallel: r.max_parallel, rpm: r.rpm, rpd: r.rpd })
+/**
+ * Models whose limits are for the whole account (one key on one address) share them. The account is known by a
+ * sha256 of address and key, so the key itself is never kept in a map or shown anywhere.
+ */
+function accountOf(r: PRow): string | null {
+  if (r.limit_scope !== 'account' || !r.api_key_enc) return null
+  try { return createHash('sha256').update(`${r.kind}\n${r.base_url.trim().replace(/\/+$/, '')}\n${decrypt(r.api_key_enc)}`).digest('hex') } catch { return null }
+}
+// Calls in the last 24 hours, from the database once after a start; from then on each call is counted as it starts.
+let daysLoaded = false
+function loadDays() {
+  if (daysLoaded) return
+  daysLoaded = true
+  const rows = db.prepare('SELECT provider_id p, created_at / 60000 m, COUNT(*) n FROM ai_usage WHERE provider_id IS NOT NULL AND ok != 3 AND created_at >= ? GROUP BY provider_id, m')
+    .all(Date.now() - 24 * 3600_000) as { p: number; m: number; n: number }[]
+  for (const r of rows) dayCount(r.p).add(r.m * 60_000, r.n)
+}
+/** The line of each model in `rows`, with its account's limits: the smallest set on any model of that account. */
+function linesFor(rows: PRow[]): Map<number, ModelGate> {
+  loadDays()
+  const keys = new Map(rows.map((r) => [r.id, accountOf(r)]))
+  const lines = new Map<number, ModelGate>()
+  for (const r of rows) {
+    const key = keys.get(r.id)
+    const account = key ? { key, limits: groupLimits(rows.filter((o) => keys.get(o.id) === key).map(limitsOf)) } : undefined
+    lines.set(r.id, gateFor(r.id, limitsOf(r), account))
+  }
+  return lines
+}
+const enabledRows = () => db.prepare('SELECT * FROM providers WHERE enabled = 1 ORDER BY is_default DESC, priority, id').all() as unknown as PRow[]
+
+/**
+ * Providers to try, in order: the chosen one (or the default) first, then every other enabled one.
+ * A model (or account) whose calls for the day are used up is left out until old calls leave the 24 hours.
+ */
+function candidates(id: unknown, needVision: boolean, lines: Map<number, ModelGate>, all: PRow[]): PRow[] {
+  const usable = all.filter((r) => !needVision || r.vision)
+  if (!usable.length) throw new AiError('no_provider', needVision ? 'ছবি পড়তে পারে এমন কোনো AI চালু নেই' : 'কোনো AI চালু নেই')
+  const rows = usable.filter((r) => !lines.get(r.id)?.dayFull())
+  if (!rows.length) throw new AiError('day_limit', 'আজকের জন্য AI মডেলগুলোর কলের সীমা শেষ। আপনার আজকের সীমা বা ক্রেডিট থেকে কিছু কাটা হয়নি — কিছুক্ষণ পরে আবার চেষ্টা করুন।')
   const chosen = id ? rows.find((r) => r.id === Number(id)) : undefined
   const ordered = chosen ? [chosen, ...rows.filter((r) => r !== chosen)] : rows
   const now = Date.now()
@@ -44,9 +82,8 @@ function candidates(id: unknown, needVision: boolean): PRow[] {
 }
 
 /** The Gemini model that searches the web before writing: the first enabled one that is not resting. */
-function searchKey(): (GeminiKey & { row: PRow }) | null {
-  const rows = db.prepare("SELECT * FROM providers WHERE enabled = 1 AND kind = 'gemini' ORDER BY is_default DESC, priority, id").all() as unknown as PRow[]
-  const p = rows.find((r) => (resting.get(r.id) ?? 0) <= Date.now())
+function searchKey(all: PRow[], lines: Map<number, ModelGate>): (GeminiKey & { row: PRow }) | null {
+  const p = all.find((r) => r.kind === 'gemini' && (resting.get(r.id) ?? 0) <= Date.now() && !lines.get(r.id)?.dayFull())
   if (!p) return null
   try { return { apiKey: decrypt(p.api_key_enc), model: p.model, row: p } } catch { return null }
 }
@@ -74,7 +111,18 @@ const doneJobs = new DoneJobs()
 const callsLastHour = (userId: number) =>
   (db.prepare('SELECT COUNT(*) n FROM ai_usage WHERE user_id = ? AND created_at >= ? AND ok != 3').get(userId, Date.now() - 3600_000) as { n: number }).n
 /** Runs that end with these are written down as refused or stopped (ok = 3): never counted as a use, only for the admin. */
-const STOPPED = new Set(['limit', 'plan_limit', 'email', 'busy', 'gate_timeout'])
+const STOPPED = new Set(['limit', 'plan_limit', 'email', 'busy', 'gate_timeout', 'day_limit', 'spend_cap'])
+const SPEND_CAP_TEXT = 'আজকের মোট AI সীমা শেষ। আপনার আজকের সীমা বা ক্রেডিট থেকে কিছু কাটা হয়নি — আগামীকাল আবার চেষ্টা করুন বা অ্যাডমিনকে জানান।'
+/**
+ * Any error text that may reach a teacher, the log or ai_usage.error: the model's key and address are blanked
+ * (and anything that looks like a key), whatever threw it. Keys never leave the server, not even inside an error.
+ */
+function safeError(e: AiError, p?: PRow): AiError {
+  let key = ''
+  if (p?.api_key_enc) try { key = decrypt(p.api_key_enc) } catch { /* nothing to hide */ }
+  e.message = redactSecrets(e.message, key, p?.base_url ?? '')
+  return e
+}
 /** A resend of a finished job is booked on the same use: no new use, no credits, no pages. */
 function sameUse(userId: number, task: string, job: string, run: string) {
   const id = Number(db.prepare('INSERT INTO ai_usage(user_id, provider_id, task, ok, created_at, job, images, questions, run) VALUES(?, NULL, ?, 2, ?, ?, 0, 0, ?)')
@@ -145,9 +193,13 @@ ai.post('/run', requireUser, async (req, res) => {
     // teachers confirm their email before using AI (only once the site can send email)
     if (user.role !== 'admin' && user.email && !user.emailVerified && mailReady())
       throw new AiError('email', 'AI ব্যবহারের আগে ইমেইল যাচাই করুন। অ্যাকাউন্ট পাতায় ইমেইলে আসা ৬ সংখ্যার কোড দিন।')
+    // the whole site's AI calls for today (the admin's spend guard), for everyone, admins too
+    if (spendBlocked()) throw new AiError('spend_cap', SPEND_CAP_TEXT)
     // Guide pages read offline in the browser (OCR). With this text any model can analyze, even one without vision.
     const pageText = task === 'analyze' ? String(req.body?.pageText ?? '').trim().slice(0, 20000) : ''
-    const list = candidates(req.body?.providerId, images.length > 0 && !pageText)
+    const allRows = enabledRows()
+    const lines = linesFor(allRows)
+    const list = candidates(req.body?.providerId, images.length > 0 && !pageText, lines, allRows)
 
     let text: string
     let ctx: { subject?: string; className?: string; type?: string; noteStyle?: 'class' | 'student' }
@@ -194,7 +246,7 @@ ai.post('/run', requireUser, async (req, res) => {
     // Web facts: one grounded Gemini search (at most ~25 s), else Wikipedia. Any failure just means writing without them.
     // It is not an extra AI use: nothing is booked or counted for it.
     let sources: WebSource[] = []
-    let key = look ? searchKey() : null
+    let key = look ? searchKey(allRows, lines) : null
     if (look) {
       send({ t: 'status', bn: 'ইন্টারনেট থেকে তথ্য খুঁজছে…', en: 'Looking up facts on the internet…' })
       // the search uses the same key as the writing: it takes a place in that model's line too.
@@ -203,7 +255,7 @@ ai.post('/run', requireUser, async (req, res) => {
       if (key) {
         const { row } = key
         try {
-          endSearch = await gateFor(row.id, { maxParallel: row.max_parallel, rpm: row.rpm }).acquire(user.id, controller.signal, { maxWaitSec: 10, capMs: 15_000 })
+          endSearch = await lines.get(row.id)!.acquire(user.id, controller.signal, { maxWaitSec: 10, capMs: 15_000 })
         } catch {
           if (controller.signal.aborted) throw new AiError('aborted', 'থামানো হয়েছে')
           key = null
@@ -223,7 +275,7 @@ ai.post('/run', requireUser, async (req, res) => {
     // up to MAX_ATTEMPTS calls in all, so the teacher does not have to press anything.
     const options = list.map((p) => ({ id: p.id, model: p.model, resting: (resting.get(p.id) ?? 0) > Date.now() }))
     const tried: number[] = []
-    const lineOf = (j: number) => gateFor(list[j].id, { maxParallel: list[j].max_parallel, rpm: list[j].rpm }).expectedWait()
+    const lineOf = (j: number) => lines.get(list[j].id)!.expectedWait()
     const shortestLine = (i: number, done: number[]) => {
       const here = lineOf(i)
       if (here <= WAIT_SEC) return i
@@ -237,6 +289,7 @@ ai.post('/run', requireUser, async (req, res) => {
     }
     for (let i = nextAttempt(options, tried, ''); i !== null; i = nextAttempt(options, tried, lastErr?.code ?? '')) {
       if (Date.now() - started > TOTAL_MS) break
+      if (spendBlocked()) throw new AiError('spend_cap', SPEND_CAP_TEXT)
       // a long line on this model: start on the awake model not tried yet whose line is shortest
       if (!tried.includes(i)) i = shortestLine(i, tried)
       const p = list[i]
@@ -249,7 +302,7 @@ ai.post('/run', requireUser, async (req, res) => {
       }
       provider = p
       // wait for a free place on this model; a long line goes to the next model when there is one
-      const gate = gateFor(p.id, { maxParallel: p.max_parallel, rpm: p.rpm })
+      const gate = lines.get(p.id)!
       // move on after WAIT_SEC only when another model not tried yet has a clearly shorter line
       const elsewhere = tried.length < MAX_ATTEMPTS && list.some((_, j) => !tried.includes(j) && lineOf(j) + 5 < lineOf(i))
       let release: () => void
@@ -285,6 +338,7 @@ ai.post('/run', requireUser, async (req, res) => {
         }
         db.prepare('UPDATE ai_usage SET ok = 1, provider_id = ?, tokens_in = ?, tokens_out = ?, ms = ? WHERE id = ?')
           .run(p.id, out.tokensIn, out.tokensOut, Date.now() - t0, booking!.id)
+        forgetSpendCount(); spendBlocked() // emails the admins at 80% / 100% of the day's cap
         const runId = booking!.run
         booking = undefined
         if (hash) doneJobs.remember(user.id, job, hash, runId)
@@ -294,7 +348,7 @@ ai.post('/run', requireUser, async (req, res) => {
         return void res.end()
       } catch (err) {
         if (controller.signal.aborted) throw new AiError('aborted', 'থামানো হয়েছে')
-        let e = err instanceof AiError ? err : new AiError('server', (err as Error).message)
+        let e = safeError(err instanceof AiError ? err : new AiError('server', String((err as Error)?.message ?? err)), p)
         if (e.code === 'aborted' || attemptTimer.aborted) e = new AiError('timeout', 'AI অনেক সময় নিচ্ছে')
         lastErr = e
         // a 429: fewer calls per minute to this model for a while, besides the rest
@@ -302,6 +356,7 @@ ai.post('/run', requireUser, async (req, res) => {
         resting.set(p.id, Date.now() + (REST_MS[e.code] ?? 30_000))
         db.prepare('INSERT INTO ai_usage(user_id, provider_id, task, ok, error, ms, created_at) VALUES(?, ?, ?, 0, ?, ?, ?)')
           .run(user.id, p.id, String(task), `${e.code}: ${e.message}`.slice(0, 300), Date.now() - t0, Date.now())
+        forgetSpendCount(); spendBlocked()
         const h = checkHealth(p.id)
         if (h.off) console.warn(`AI model switched off: ${p.name} (${h.fails}/${h.total} failed)`)
         const next = nextAttempt(options, tried, e.code)
@@ -312,20 +367,22 @@ ai.post('/run', requireUser, async (req, res) => {
       }
     }
     provider = undefined
+    if (lastErr?.code === 'day_limit')
+      throw new AiError('day_limit', 'আজকের জন্য AI মডেলগুলোর কলের সীমা শেষ। আপনার আজকের সীমা বা ক্রেডিট থেকে কিছু কাটা হয়নি — কিছুক্ষণ পরে আবার চেষ্টা করুন।')
     if (lastErr?.code === 'busy' || lastErr?.code === 'gate_timeout')
       throw new AiError(lastErr.code, 'এখন অনেক শিক্ষক একসাথে AI ব্যবহার করছেন। আপনার আজকের সীমা বা ক্রেডিট থেকে কিছু কাটা হয়নি — এক-দুই মিনিট পরে আবার চেষ্টা করুন।')
     throw new AiError(lastErr?.code ?? 'server', `${tried.length} বার চেষ্টা করেও AI উত্তর দিতে পারেনি। আপনার আজকের সীমা বা ক্রেডিট থেকে কিছু কাটা হয়নি — কিছুক্ষণ পরে আবার চেষ্টা করুন।`.replace(/\d/g, (d) => '০১২৩৪৫৬৭৮৯'[Number(d)]))
   } catch (err) {
-    const e = err instanceof AiError ? err : new AiError('server', (err as Error).message)
+    const e = safeError(err instanceof AiError ? err : new AiError('server', String((err as Error)?.message ?? err)), provider)
     // refused or stopped runs are written down for the admin (ok = 3: never a use, never a model failure)
     if (STOPPED.has(e.code)) db.prepare('INSERT INTO ai_usage(user_id, provider_id, task, ok, error, created_at) VALUES(?, NULL, ?, 3, ?, ?)')
       .run(user.id, String(task).slice(0, 20), `${e.code}: ${e.message}`.slice(0, 300), Date.now())
-    if (provider && e.code !== 'limit' && e.code !== 'plan_limit' && e.code !== 'bad_request' && e.code !== 'aborted') {
+    if (provider && e.code !== 'limit' && e.code !== 'plan_limit' && e.code !== 'bad_request' && e.code !== 'aborted' && e.code !== 'spend_cap') {
       db.prepare('INSERT INTO ai_usage(user_id, provider_id, task, ok, error, created_at) VALUES(?, ?, ?, 0, ?, ?)')
         .run(user.id, provider?.id ?? null, String(task), e.code, Date.now())
     }
     if (streaming) { if (!res.writableEnded) { send({ t: 'error', error: e.code, message: e.message }); res.end() } }
-    else if (!res.headersSent) res.status(e.code === 'limit' || e.code === 'plan_limit' ? 429 : e.code === 'email' ? 403 : e.code === 'bad_request' ? 400 : 502).json({ error: e.code, message: e.message })
+    else if (!res.headersSent) res.status(e.code === 'limit' || e.code === 'plan_limit' ? 429 : e.code === 'email' ? 403 : e.code === 'bad_request' ? 400 : e.code === 'day_limit' || e.code === 'spend_cap' ? 503 : 502).json({ error: e.code, message: e.message })
   } finally {
     clearInterval(beat)
     // a call that did not finish gives back the use and the credits it booked
@@ -333,3 +390,34 @@ ai.post('/run', requireUser, async (req, res) => {
     endRun?.()
   }
 })
+
+/** What the admin sees for one model right now: its line, its calls, its limits, and why it is skipped. */
+export interface AiLive {
+  id: number
+  running: number; queued: number; lastMinute: number; last24h: number
+  limits: GateLimits
+  /** set when the limits are shared by every model of one key */
+  account: (LineStats & { models: number }) | null
+  /** why the model is not tried now: off, its own day used up, its account's day used up, or resting after a failure */
+  skipped: 'off' | 'day_limit' | 'account_day_limit' | 'resting' | null
+  /** seconds until a place opens again (day used up or resting) */
+  freesInSec: number
+}
+export function aiLive(): AiLive[] {
+  const all = db.prepare('SELECT * FROM providers ORDER BY is_default DESC, priority, id').all() as unknown as PRow[]
+  const lines = linesFor(all.filter((r) => r.enabled))
+  const now = Date.now()
+  return all.map((r) => {
+    const g = lines.get(r.id)
+    if (!g) {
+      const day = dayCount(r.id)
+      return { id: r.id, running: 0, queued: 0, lastMinute: 0, last24h: day.count(), limits: { maxParallel: r.max_parallel, rpm: r.rpm, rpd: r.rpd }, account: null, skipped: 'off', freesInSec: 0 }
+    }
+    const own = g.stats()
+    const acc = g.account ? { ...g.account.stats(), models: g.account.members.size } : null
+    const rest = Math.max(0, (resting.get(r.id) ?? 0) - now)
+    const skipped = own.dayFull ? 'day_limit' : acc?.dayFull ? 'account_day_limit' : rest ? 'resting' : null
+    const freesInSec = own.dayFull ? own.freesInSec : acc?.dayFull ? acc.freesInSec : Math.ceil(rest / 1000)
+    return { id: r.id, running: own.running, queued: own.queued, lastMinute: own.lastMinute, last24h: own.last24h, limits: own.limits, account: acc, skipped, freesInSec }
+  })
+}

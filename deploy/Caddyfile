@@ -1,0 +1,96 @@
+# Caddy v2 config for QuestionLens behind Cloudflare.
+# Install: sudo cp deploy/Caddyfile /etc/caddy/Caddyfile, replace questionlens.example.com with your domain,
+#          then: sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy
+# Step by step: deploy/README-bn.md
+
+{
+	# Only used if you choose option B below (Let's Encrypt). Cloudflare Origin CA (option A) needs no email.
+	# email you@example.com
+
+	servers {
+		# Requests come from Cloudflare: take the visitor's real IP from Cf-Connecting-IP, but only when the
+		# request really comes from a Cloudflare address. Check the list now and then: https://www.cloudflare.com/ips/
+		trusted_proxies static 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+		client_ip_headers Cf-Connecting-IP
+		timeouts {
+			read_header 30s
+			read_body 5m
+			idle 5m
+		}
+	}
+}
+
+questionlens.example.com {
+	# ---- HTTPS certificate ----
+	# Option A (recommended with Cloudflare "Full (strict)"): a Cloudflare Origin CA certificate (valid 15 years).
+	# Make it in Cloudflare: SSL/TLS -> Origin Server -> Create Certificate. Save as the two files below
+	# (owner root:caddy, chmod 640 for the key).
+	tls /etc/caddy/certs/origin.pem /etc/caddy/certs/origin-key.pem
+
+	# Optional, strongest: only Cloudflare may connect (Authenticated Origin Pulls, mTLS).
+	# 1) Cloudflare: SSL/TLS -> Origin Server -> Authenticated Origin Pulls: On.
+	# 2) Download https://developers.cloudflare.com/ssl/static/authenticated_origin_pull_ca.pem
+	#    to /etc/caddy/certs/cloudflare-origin-pull-ca.pem
+	# 3) Replace the "tls" line above with this block:
+	# tls /etc/caddy/certs/origin.pem /etc/caddy/certs/origin-key.pem {
+	# 	client_auth {
+	# 		mode require_and_verify
+	# 		trust_pool file /etc/caddy/certs/cloudflare-origin-pull-ca.pem
+	# 	}
+	# }
+
+	# Option B: no Cloudflare proxy (grey cloud). Delete the "tls" line: Caddy then gets and renews a
+	# Let's Encrypt certificate by itself. Set QL_TRUST_PROXY=1 and remove the trusted_proxies lines above.
+
+	# Same limit as the app's biggest JSON body (60 MB) plus room for headers.
+	request_body {
+		max_size 64MB
+	}
+
+	# Headers the app does not always set itself. "?" = only when the app did not send one.
+	header {
+		?Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		?X-Permitted-Cross-Domain-Policies "none"
+		-Server
+		-Via
+	}
+
+	# The PDF page is only for the server's own headless browser on 127.0.0.1:8787, never from outside.
+	# Matched without case and with repeated slashes too: the app's routes ignore case, so "/API/Export/page/x"
+	# would reach the same page and a plain "path /api/export/page/*" would not stop it.
+	@pdfpage path_regexp pdfpage (?i)^/+api/+export/+page(/|$)
+	respond @pdfpage 404
+
+	# AI work streams progress line by line (NDJSON) and can take minutes: send each line at once,
+	# never compress or buffer it.
+	@stream path /api/ai/run
+	handle @stream {
+		reverse_proxy 127.0.0.1:8787 {
+			flush_interval -1
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 10m
+				read_timeout 10m
+			}
+		}
+	}
+
+	handle {
+		encode zstd gzip
+		reverse_proxy 127.0.0.1:8787 {
+			transport http {
+				dial_timeout 5s
+				# PDF export may wait for a free browser (60 s) and then print (up to 90 s)
+				response_header_timeout 5m
+			}
+		}
+	}
+
+	log {
+		output file /var/log/caddy/questionlens-access.log {
+			roll_size 50MiB
+			roll_keep 10
+		}
+		format json
+	}
+}

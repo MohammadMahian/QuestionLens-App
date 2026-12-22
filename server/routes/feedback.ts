@@ -2,6 +2,7 @@
 import { Router } from 'express'
 import { db } from '../db.ts'
 import { requireUser, requireAdmin } from '../auth.ts'
+import { addNotice } from '../notices.ts'
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS feedback (
@@ -70,10 +71,20 @@ feedback.put('/:id', requireAdmin, (req, res) => {
   if (status != null && !['new', 'seen', 'done'].includes(status)) return void res.status(400).json({ error: 'bad_request' })
   const cur = db.prepare('SELECT * FROM feedback WHERE id = ?').get(Number(req.params.id)) as Row | undefined
   if (!cur) return void res.status(404).json({ error: 'not_found' })
-  db.prepare('UPDATE feedback SET status = ?, reply = ?, updated_at = ? WHERE id = ?')
-    .run(status ?? cur.status, reply != null ? String(reply).slice(0, 5000) : cur.reply, Date.now(), cur.id)
+  const next = { status: String(status ?? cur.status), reply: reply != null ? String(reply).slice(0, 5000) : cur.reply }
+  db.prepare('UPDATE feedback SET status = ?, reply = ?, updated_at = ? WHERE id = ?').run(next.status, next.reply, Date.now(), cur.id)
+  // the teacher hears about a new reply or a finished report once, on their next page load
+  const notice = replyNotice(cur, next)
+  if (notice && cur.user_id) addNotice(cur.user_id, 'feedback_reply', notice)
   res.json({ ok: true })
 })
+
+/** What to tell the teacher after the admin's change: a new or changed reply, or the report marked done; else null. */
+export function replyNotice(before: { id: number; title: string; status: string; reply: string }, after: { status: string; reply: string }) {
+  const replied = !!after.reply.trim() && after.reply.trim() !== before.reply.trim()
+  const done = after.status === 'done' && before.status !== 'done'
+  return replied || done ? { id: before.id, title: before.title, status: after.status, reply: after.reply } : null
+}
 
 feedback.delete('/:id', requireAdmin, (req, res) => {
   db.prepare('DELETE FROM feedback WHERE id = ?').run(Number(req.params.id))

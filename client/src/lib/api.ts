@@ -10,7 +10,20 @@ export const BASE = (() => {
   return `${p}api`
 })()
 
+// Admin panel: a sensitive action answered with 2fa_step_up asks for the authenticator code (this handler shows
+// the box and resolves true once the code was accepted), then the same request is sent once more.
+let stepUpHandler: (() => Promise<boolean>) | null = null
+export function setStepUpHandler(h: (() => Promise<boolean>) | null) { stepUpHandler = h }
+
 export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
+  try { return await send<T>(path, opts) } catch (e) {
+    if (!(e instanceof ApiError && e.code === '2fa_step_up' && stepUpHandler)) throw e
+    if (!(await stepUpHandler())) throw e
+    return send<T>(path, opts)
+  }
+}
+
+async function send<T>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal }): Promise<T> {
   const res = await fetch(BASE + path, {
     method: opts.method ?? (opts.body !== undefined ? 'POST' : 'GET'),
     headers: opts.body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
@@ -41,6 +54,11 @@ export const errorText = (e: unknown, lang: 'bn' | 'en' = 'bn'): string => {
       invalid: ['তথ্য সঠিক নয়', 'Invalid input'],
       short: ['পাসওয়ার্ড অন্তত ৬ অক্ষরের হতে হবে', 'Password must be at least 6 characters'],
       bad_password: ['বর্তমান পাসওয়ার্ড ভুল', 'Current password is wrong'],
+      bad_code: ['কোডটি ঠিক নয়', 'The code is not right'],
+      '2fa_expired': ['সময় শেষ — আবার লগইন করুন', 'Time ran out — log in again'],
+      '2fa_required': ['আগে দুই-ধাপের যাচাই চালু করুন (ড্যাশবোর্ড ▸ নিরাপত্তা)', 'Turn on two-step verification first (Dashboard ▸ Security)'],
+      '2fa_step_up': ['Authenticator অ্যাপের কোড লাগবে', 'The authenticator app code is needed'],
+      already_on: ['দুই-ধাপের যাচাই আগেই চালু আছে', 'Two-step verification is already on'],
       self: ['নিজের অ্যাকাউন্টে এটা করা যাবে না', 'You cannot do this to your own account'],
       invalid_file: ['ফাইলটি সঠিক নয়', 'Invalid file'],
       username_required: ['ইউজারনেম দিন', 'Enter a username'],

@@ -82,7 +82,7 @@ describe('share reward', () => {
     expect(a).toBe(b)
     save(u, a); save(u, b)
     plan.rewardSharedRuns(u.id)
-    expect(plan.shareProgress(u.id).runs).toBe(2)
+    expect(plan.shareProgress(u.id)!.runs).toBe(2)
     expect(credits(u)).toBe(0)
   })
   it('never counts a use twice: not on saving again, nor after unshare and share again', () => {
@@ -108,7 +108,7 @@ describe('share reward', () => {
     const failed = plan.reserveAi(u, 'generate', '', 0) // still running / failed
     save(u, failed.run)
     plan.rewardSharedRuns(u.id)
-    expect(plan.shareProgress(u.id).runs).toBe(0)
+    expect(plan.shareProgress(u.id)!.runs).toBe(0)
   })
   it('leaves admins out', () => {
     const a = user('admin')
@@ -123,5 +123,65 @@ describe('credit settings', () => {
     expect(plan.creditRate()).toBe(1)
     expect(plan.creditMinTaka()).toBe(30)
     expect(plan.creditPacks().map((c) => [c.credits, c.price])).toEqual([[99, '99'], [199, '199'], [499, '499']])
+  })
+})
+
+describe('share reward setting (admin)', () => {
+  let setSetting: typeof import('./db.ts')['setSetting']
+  beforeAll(async () => { setSetting = (await import('./db.ts')).setSetting; return () => setSetting('share_runs_per_credit', '') })
+  it('defaults to 5 and follows the admin number', () => {
+    setSetting('share_runs_per_credit', '')
+    expect(plan.shareRunsPerCredit()).toBe(5)
+    setSetting('share_runs_per_credit', '২')
+    expect(plan.shareRunsPerCredit()).toBe(2)
+    const u = user()
+    for (let i = 0; i < 5; i++) save(u, aiUse(u))
+    expect(plan.rewardSharedRuns(u.id)).toBe(2) // 4 uses paid, 1 waiting
+    expect(plan.shareProgress(u.id)).toMatchObject({ runs: 5, earned: 2, perCredit: 2, toNext: 1 })
+  })
+  it('a new ratio counts only uses not paid yet', () => {
+    setSetting('share_runs_per_credit', '5')
+    const u = user()
+    for (let i = 0; i < 5; i++) save(u, aiUse(u))
+    expect(plan.rewardSharedRuns(u.id)).toBe(1)
+    setSetting('share_runs_per_credit', '1') // a lower number later does not pay the old uses again
+    expect(plan.rewardSharedRuns(u.id)).toBe(0)
+    save(u, aiUse(u))
+    expect(plan.rewardSharedRuns(u.id)).toBe(1)
+    expect(credits(u)).toBe(2)
+  })
+  it('0 = off: nothing is paid, and shares made while off never pay later', () => {
+    setSetting('share_runs_per_credit', '0')
+    const u = user()
+    for (let i = 0; i < 3; i++) save(u, aiUse(u))
+    expect(plan.rewardSharedRuns(u.id)).toBe(0)
+    expect(plan.shareProgress(u.id)).toBeNull()
+    setSetting('share_runs_per_credit', '2')
+    expect(plan.rewardSharedRuns(u.id)).toBe(0)
+    save(u, aiUse(u)); save(u, aiUse(u))
+    expect(plan.rewardSharedRuns(u.id)).toBe(1)
+    expect(credits(u)).toBe(1)
+  })
+})
+
+describe('credit settings check', () => {
+  it('accepts good numbers, Bangla digits included', () => {
+    expect(plan.creditSettingsError({ credit_rate: '0.5', credit_min_taka: '৩০', share_runs_per_credit: '0' })).toBeNull()
+    expect(plan.creditSettingsError({})).toBeNull()
+  })
+  it('refuses bad ones', () => {
+    expect(plan.creditSettingsError({ credit_rate: '0' })).toMatch(/০.০১/)
+    expect(plan.creditSettingsError({ credit_rate: '101' })).not.toBeNull()
+    expect(plan.creditSettingsError({ credit_rate: '' })).not.toBeNull()
+    expect(plan.creditSettingsError({ credit_min_taka: '0' })).not.toBeNull()
+    expect(plan.creditSettingsError({ credit_min_taka: '2.5' })).not.toBeNull()
+    expect(plan.creditSettingsError({ credit_min_taka: String(CUSTOM_MAX_TAKA + 1) })).not.toBeNull()
+    expect(plan.creditSettingsError({ share_runs_per_credit: '-1' })).not.toBeNull()
+    expect(plan.creditSettingsError({ share_runs_per_credit: '101' })).not.toBeNull()
+    expect(plan.creditSettingsError({ share_runs_per_credit: '' })).not.toBeNull()
+  })
+  it('the least amount must buy at least 1 credit', () => {
+    expect(plan.creditSettingsError({ credit_rate: '0.01', credit_min_taka: '30' })).toMatch(/অন্তত ১ ক্রেডিট/)
+    expect(plan.creditSettingsError({ credit_rate: '0.01', credit_min_taka: '100' })).toBeNull()
   })
 })

@@ -59,6 +59,8 @@ For development (server and Vite with hot reload):
 npm run dev
 ```
 
+To put the site online on a VPS (Ubuntu 24.04, Cloudflare, Caddy, systemd, backups, API key safety), follow [deploy/README-bn.md](deploy/README-bn.md).
+
 ## Settings (environment variables)
 
 | Variable | Default | Meaning |

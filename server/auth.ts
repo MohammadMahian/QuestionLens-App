@@ -1,6 +1,6 @@
-import { randomBytes, scrypt, scryptSync, timingSafeEqual, createCipheriv, createDecipheriv } from 'node:crypto'
+import { randomBytes, scrypt, scryptSync, timingSafeEqual, createHash } from 'node:crypto'
 import { promisify } from 'node:util'
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs'
+import { loadKey, encryptWith, decryptWith } from './crypto.ts'
 import type { Request, Response, NextFunction } from 'express'
 import { db } from './db.ts'
 import type { PlanKind, User } from '../shared/types.ts'
@@ -38,31 +38,11 @@ export async function verifyPasswordAsync(pw: string, stored: string): Promise<b
 }
 export async function verifyDummyAsync(pw: string) { await verifyPasswordAsync(pw, DUMMY) }
 
-// ---------- API key encryption (AES-256-GCM) ----------
-function secretKey(): Buffer {
-  if (process.env.QL_SECRET) return scryptSync(process.env.QL_SECRET, 'questionlens', 32)
-  const file = 'data/secret.key'
-  if (!existsSync(file)) {
-    mkdirSync('data', { recursive: true })
-    writeFileSync(file, randomBytes(32).toString('hex'), { mode: 0o600 })
-  }
-  return Buffer.from(readFileSync(file, 'utf8').trim(), 'hex')
-}
-const KEY = secretKey()
-export function encrypt(plain: string): string {
-  if (!plain) return ''
-  const iv = randomBytes(12)
-  const c = createCipheriv('aes-256-gcm', KEY, iv)
-  const enc = Buffer.concat([c.update(plain, 'utf8'), c.final()])
-  return [iv, c.getAuthTag(), enc].map((b) => b.toString('base64')).join('.')
-}
-export function decrypt(blob: string): string {
-  if (!blob) return ''
-  const [iv, tag, enc] = blob.split('.').map((s) => Buffer.from(s, 'base64'))
-  const d = createDecipheriv('aes-256-gcm', KEY, iv)
-  d.setAuthTag(tag)
-  return Buffer.concat([d.update(enc), d.final()]).toString('utf8')
-}
+// ---------- API key encryption (AES-256-GCM, see crypto.ts) ----------
+// In production the key comes only from QL_SECRET (the server refuses to start without it).
+const KEY = loadKey()
+export const encrypt = (plain: string): string => encryptWith(KEY, plain)
+export const decrypt = (blob: string): string => decryptWith(KEY, blob)
 
 // ---------- sessions ----------
 const COOKIE = 'ql_session'
@@ -76,43 +56,75 @@ export const toUser = (r: UserRow): User => ({
   avatarAt: (db.prepare('SELECT updated_at FROM avatars WHERE user_id = ?').get(r.id) as { updated_at: number } | undefined)?.updated_at ?? null,
 })
 
-/** Ends every session of a user (password change, reset, "log out everywhere"), except `keep`. */
+/**
+ * Sessions are kept in the database by the sha256 of the cookie, never the cookie itself: a copy of the
+ * database (a leaked backup) then holds no session anyone can use.
+ */
+export const sessionId = (token: string) => createHash('sha256').update(token).digest('hex')
+
+/** Ends every session of a user (password change, reset, "log out everywhere"), except `keep` (a session id). */
 export function endSessions(userId: number, keep?: string) {
   db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(userId, keep ?? '')
 }
-export const sessionToken = (req: Request) => readCookie(req)
+/** This request's session id: the key of its row in the sessions table (the hash of the cookie). */
+export const sessionToken = (req: Request) => { const t = readCookie(req); return t ? sessionId(t) : undefined }
 
-export function createSession(res: Response, userId: number, secure: boolean) {
+// admin sessions are shorter: 12 hours at most, and 2 hours without use ends them
+export const ADMIN_MAX_AGE = 12 * 3600 * 1000
+export const ADMIN_IDLE = 2 * 3600 * 1000
+
+/**
+ * `verified`: the admin has just typed a 2FA code, so sensitive actions work for the next 10 minutes.
+ * `prev`: the request's old session id, ended now so a login always starts a new session (no fixation).
+ * An admin's cookie is SameSite=Strict: no other site can even start a top-level request that carries it.
+ */
+export function createSession(res: Response, userId: number, secure: boolean, verified = false, prev?: string) {
   const token = randomBytes(32).toString('base64url')
-  db.prepare('INSERT INTO sessions(token, user_id, expires_at) VALUES(?, ?, ?)').run(token, userId, Date.now() + MAX_AGE)
-  res.cookie(COOKIE, token, { httpOnly: true, sameSite: 'lax', secure, maxAge: MAX_AGE, path: '/' })
+  const admin = (db.prepare('SELECT role FROM users WHERE id = ?').get(userId) as { role: string } | undefined)?.role === 'admin'
+  const maxAge = admin ? ADMIN_MAX_AGE : MAX_AGE, now = Date.now()
+  if (prev) db.prepare('DELETE FROM sessions WHERE token = ?').run(prev)
+  db.prepare('INSERT INTO sessions(token, user_id, expires_at, created_at, last_seen, totp_verified_at) VALUES(?, ?, ?, ?, ?, ?)')
+    .run(sessionId(token), userId, now + maxAge, now, now, verified ? now : null)
+  res.cookie(COOKIE, token, { httpOnly: true, sameSite: admin ? 'strict' : 'lax', secure, maxAge, path: '/' })
 }
 export function destroySession(req: Request, res: Response) {
-  const token = readCookie(req)
-  if (token) db.prepare('DELETE FROM sessions WHERE token = ?').run(token)
+  const id = sessionToken(req)
+  if (id) db.prepare('DELETE FROM sessions WHERE token = ?').run(id)
   res.clearCookie(COOKIE, { path: '/' })
 }
 function readCookie(req: Request): string | undefined {
   const raw = req.headers.cookie ?? ''
   for (const part of raw.split(';')) {
     const [k, ...v] = part.trim().split('=')
-    if (k === COOKIE) return decodeURIComponent(v.join('='))
+    if (k === COOKIE) { try { return decodeURIComponent(v.join('=')) } catch { return undefined } }
   }
 }
 
 declare module 'express-serve-static-core' {
-  interface Request { user?: User }
+  interface Request { user?: User; /** when this session last passed a 2FA code check */ twoFaAt?: number | null }
 }
 
 export function loadUser(req: Request, _res: Response, next: NextFunction) {
-  const token = readCookie(req)
+  const token = sessionToken(req)
   if (token) {
+    const now = Date.now()
     const row = db.prepare(
-      `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.expires_at > ? AND u.active = 1`,
-    ).get(token, Date.now()) as UserRow | undefined
-    if (row) req.user = toUser(row)
+      `SELECT u.*, s.created_at s_created, s.last_seen s_seen, s.totp_verified_at s_verified FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.expires_at > ? AND u.active = 1`,
+    ).get(token, now) as (UserRow & { s_created: number | null; s_seen: number | null; s_verified: number | null }) | undefined
+    if (row && !adminSessionOk(row.role, row.s_created, row.s_seen, now)) db.prepare('DELETE FROM sessions WHERE token = ?').run(token)
+    else if (row) {
+      // an admin's idle clock, written at most once a minute; teachers' sessions are not written at all
+      if (row.role === 'admin' && now - (row.s_seen ?? 0) > 60_000) db.prepare('UPDATE sessions SET last_seen = ? WHERE token = ?').run(now, token)
+      req.user = toUser(row)
+      req.twoFaAt = row.s_verified
+    }
   }
   next()
+}
+/** An admin session ends 12 hours after login, or after 2 hours without use (a teacher made admin later too). */
+export function adminSessionOk(role: string, created: number | null, seen: number | null, now = Date.now()): boolean {
+  if (role !== 'admin') return true
+  return now - (created ?? 0) < ADMIN_MAX_AGE && now - (seen ?? created ?? 0) < ADMIN_IDLE
 }
 export function requireUser(req: Request, res: Response, next: NextFunction) {
   if (!req.user) return void res.status(401).json({ error: 'auth' })

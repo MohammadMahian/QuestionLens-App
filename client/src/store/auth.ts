@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { User, TaxonomyItem } from '../../../shared/types.ts'
+import type { User, TaxonomyItem, Login2faStep } from '../../../shared/types.ts'
 import { api } from '../lib/api.ts'
 
 interface AuthState {
@@ -7,7 +7,10 @@ interface AuthState {
   user: User | null
   taxonomy: TaxonomyItem[]
   init: () => Promise<void>
-  login: (username: string, password: string) => Promise<void>
+  /** resolves with the code step when the account (an admin) has two-factor sign-in on */
+  login: (username: string, password: string) => Promise<Login2faStep | void>
+  login2fa: (token: string, second: { code?: string; recoveryCode?: string }) => Promise<void>
+  loggedIn: (user: User) => Promise<void>
   setup: (username: string, password: string, name: string) => Promise<void>
   signup: (f: { name: string; username: string; password: string; phone: string; email: string; institution: string }) => Promise<void>
   /** reload the user (plan, contact details) after a change */
@@ -45,7 +48,16 @@ export const useAuth = create<AuthState>()((set, get) => ({
     if (user) await get().loadTaxonomy()
   },
   login: async (username, password) => {
-    const { user } = await api<{ user: User }>('/login', { body: { username, password } })
+    const r = await api<{ user: User } | Login2faStep>('/login', { body: { username, password } })
+    // an admin with an authenticator app: the code step comes next, no session yet
+    if ('need2fa' in r) return r
+    await get().loggedIn(r.user)
+  },
+  login2fa: async (token, second) => {
+    const { user } = await api<{ user: User }>('/login/2fa', { body: { token, ...second } })
+    await get().loggedIn(user)
+  },
+  loggedIn: async (user) => {
     if (claimDrafts(user)) return void location.reload()
     set({ user, status: 'ready' })
     await get().loadTaxonomy()

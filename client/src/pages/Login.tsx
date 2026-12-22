@@ -3,7 +3,7 @@ import { ScanLine, ShieldCheck, Languages, ArrowLeft, MailCheck } from 'lucide-r
 import { useAuth } from '../store/auth.ts'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { Button, Field, Input, PasswordInput } from '../components/ui.tsx'
-import { api, errorText } from '../lib/api.ts'
+import { api, errorText, ApiError } from '../lib/api.ts'
 
 type Mode = 'login' | 'signup' | 'forgot' | 'reset'
 
@@ -20,6 +20,21 @@ export function LoginPage({ setup, admin = false }: { setup: boolean; admin?: bo
   const [done, setDone] = useState('')
   const [signup, setSignup] = useState<{ open: boolean; mail: boolean; free?: { aiPerDay: number; imagesPerDay: number; papers: number } } | null>(null)
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF((s) => ({ ...s, [k]: e.target.value }))
+  // the code step of an admin login (authenticator app or a recovery code)
+  const [twoFa, setTwoFa] = useState<{ token: string; code: string; recovery: boolean } | null>(null)
+  const submit2fa = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!twoFa) return
+    setErr(''); setBusy(true)
+    try {
+      await useAuth.getState().login2fa(twoFa.token, twoFa.recovery ? { recoveryCode: twoFa.code.trim() } : { code: twoFa.code.replace(/\s+/g, '') })
+    } catch (e) {
+      // the step ran out (time or tries): back to the password
+      if (e instanceof ApiError && e.code === '2fa_expired') setTwoFa(null)
+      else setTwoFa((s) => (s ? { ...s, code: '' } : s))
+      setErr(errorText(e, lang))
+    } finally { setBusy(false) }
+  }
 
   useEffect(() => { if (!admin && !setup) api<NonNullable<typeof signup>>('/signup').then(setSignup, () => {}) }, [admin, setup])
   const go = (m: Mode) => {
@@ -39,7 +54,11 @@ export function LoginPage({ setup, admin = false }: { setup: boolean; admin?: bo
     setBusy(true)
     try {
       if (setup) await useAuth.getState().setup(f.username.trim(), f.password, f.name.trim())
-      else if (mode === 'login') await useAuth.getState().login(f.username.trim(), f.password)
+      else if (mode === 'login') {
+        const step = await useAuth.getState().login(f.username.trim(), f.password)
+        // admin with an authenticator app: ask for the code (the password is no longer kept in the form)
+        if (step) { setF((s) => ({ ...s, password: '' })); setTwoFa({ token: step.token, code: '', recovery: false }) }
+      }
       else if (mode === 'signup') await useAuth.getState().signup({ name: f.name.trim(), username: f.username.trim(), password: f.password, phone: f.phone, email: f.email.trim(), institution: f.institution.trim() })
       else if (mode === 'forgot') {
         const r = await api<{ mail: boolean }>('/password/forgot', { body: { email: f.email.trim() } })
@@ -74,6 +93,28 @@ export function LoginPage({ setup, admin = false }: { setup: boolean; admin?: bo
           <h1 className={admin ? 'text-2xl font-bold text-white' : 'text-2xl font-bold'}>QuestionLens</h1>
           <p className={admin ? 'text-sm text-slate-400' : 'text-sm text-slate-500'}>{admin ? t('অ্যাডমিন প্যানেল', 'Admin panel') : t('ছবি থেকে প্রশ্ন, প্রশ্ন ব্যাংক ও প্রশ্নপত্র', 'Questions from photos, a question bank and papers')}</p>
         </div>
+        {twoFa ? (
+          <form onSubmit={submit2fa} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div>
+              <h2 className="text-lg font-semibold">{t('দুই-ধাপের যাচাই', 'Two-step verification')}</h2>
+              <p className="mt-1 text-sm text-slate-500">{twoFa.recovery
+                ? t('সংরক্ষণ করে রাখা রিকভারি কোডগুলোর একটি দিন (প্রতিটি একবারই কাজ করে)।', 'Enter one of your saved recovery codes (each works once).')
+                : t('ফোনের Authenticator অ্যাপে QuestionLens-এর ৬ অঙ্কের কোডটি দিন।', 'Enter the 6-digit QuestionLens code from the authenticator app on your phone.')}</p>
+            </div>
+            <Field label={twoFa.recovery ? t('রিকভারি কোড', 'Recovery code') : t('৬ অঙ্কের কোড', '6-digit code')}>
+              {(id) => <Input id={id} value={twoFa.code} onChange={(e) => setTwoFa({ ...twoFa, code: e.target.value })} required autoFocus autoComplete="one-time-code"
+                inputMode={twoFa.recovery ? 'text' : 'numeric'} pattern={twoFa.recovery ? undefined : '[0-9০-৯ ]{6,7}'} maxLength={twoFa.recovery ? 11 : 7} autoCapitalize="characters" spellCheck={false}
+                className="text-center font-mono text-lg tracking-[0.3em]" placeholder={twoFa.recovery ? 'XXXXX-XXXXX' : '123456'} />}
+            </Field>
+            {err && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-500/10 dark:text-red-300">{err}</p>}
+            <Button type="submit" variant="primary" className="w-full" loading={busy}>{t('যাচাই করে লগইন', 'Verify and log in')}</Button>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <button type="button" onClick={() => { setTwoFa({ ...twoFa, code: '', recovery: !twoFa.recovery }); setErr('') }} className="text-brand-600 hover:underline dark:text-brand-100">
+                {twoFa.recovery ? t('অ্যাপের কোড দেব', 'Use the app code') : t('ফোন নেই? রিকভারি কোড দিন', 'No phone? Use a recovery code')}</button>
+              <button type="button" onClick={() => { setTwoFa(null); setErr('') }} className="flex items-center gap-1 text-brand-600 hover:underline dark:text-brand-100"><ArrowLeft className="size-4" />{t('ফিরে যান', 'Back')}</button>
+            </div>
+          </form>
+        ) : (
         <form onSubmit={submit} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <div>
             <h2 className="text-lg font-semibold">{title}</h2>
@@ -118,6 +159,7 @@ export function LoginPage({ setup, admin = false }: { setup: boolean; admin?: bo
           )}
           {!setup && mode !== 'login' && back}
         </form>
+        )}
         <button onClick={() => setLang(lang === 'bn' ? 'en' : 'bn')} className="mx-auto mt-4 flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800 dark:hover:text-slate-200">
           <Languages className="size-4" />{lang === 'bn' ? 'English' : 'বাংলা'}
         </button>

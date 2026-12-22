@@ -1,0 +1,33 @@
+# Daily encrypted backup of the QuestionLens database. Started by questionlens-backup.timer.
+# Install:  sudo cp deploy/questionlens-backup.service deploy/questionlens-backup.timer /etc/systemd/system/
+#           sudo systemctl daemon-reload && sudo systemctl enable --now questionlens-backup.timer
+# Run once by hand:  sudo systemctl start questionlens-backup.service && journalctl -u questionlens-backup -n 50
+
+[Unit]
+Description=QuestionLens encrypted backup
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=questionlens
+Group=questionlens
+WorkingDirectory=/srv/questionlens/app
+# The app env (only to know whether QL_SECRET is set) and the backup settings.
+EnvironmentFile=/etc/questionlens/questionlens.env
+EnvironmentFile=/etc/questionlens/backup.env
+ExecStart=/bin/bash /srv/questionlens/app/deploy/backup.sh
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+ProtectSystem=strict
+# data needs write access too: SQLite readers of a WAL database touch the -shm file.
+ReadWritePaths=/var/backups/questionlens /srv/questionlens/app/data
+PrivateTmp=true
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=

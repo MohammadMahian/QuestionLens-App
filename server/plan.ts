@@ -71,6 +71,24 @@ export function creditRate() {
 /** The least a teacher may pay for credits of their own amount. */
 export const creditMinTaka = () => Math.min(CUSTOM_MAX_TAKA, Math.max(1, Math.floor(num('credit_min_taka', 30)) || 1))
 
+/** The admin's credit and share-reward settings, checked before anything is saved: a message for the first bad one, or null. */
+export function creditSettingsError(b: Record<string, unknown>): string | null {
+  const blank = (v: unknown) => asciiDigits(v).trim() === ''
+  const n = (v: unknown) => Number(asciiDigits(v).trim())
+  const whole = (v: unknown, lo: number, hi: number) => !blank(v) && Number.isInteger(n(v)) && n(v) >= lo && n(v) <= hi
+  if (b.credit_rate !== undefined && (blank(b.credit_rate) || !(n(b.credit_rate) >= 0.01 && n(b.credit_rate) <= 100)))
+    return '১ টাকায় কত বার AI — ০.০১ থেকে ১০০ এর মধ্যে দিন'
+  if (b.credit_min_taka !== undefined && !whole(b.credit_min_taka, 1, CUSTOM_MAX_TAKA))
+    return `নিজের মতো কেনার সর্বনিম্ন টাকা ১ থেকে ${bn(CUSTOM_MAX_TAKA)} এর মধ্যে পূর্ণ সংখ্যা দিন`
+  if (b.share_runs_per_credit !== undefined && !whole(b.share_runs_per_credit, 0, 100))
+    return 'শেয়ার পুরস্কার: ০ থেকে ১০০ এর মধ্যে পূর্ণ সংখ্যা দিন (০ = বন্ধ)'
+  // the least amount must buy at least 1 credit, or no teacher could buy their own amount
+  const rate = b.credit_rate !== undefined ? n(b.credit_rate) : creditRate()
+  const min = b.credit_min_taka !== undefined ? n(b.credit_min_taka) : creditMinTaka()
+  if (Math.floor(min * rate + 1e-9) < 1) return 'সর্বনিম্ন টাকায় অন্তত ১ ক্রেডিট হতে হবে — হার বা সর্বনিম্ন টাকা বাড়ান'
+  return null
+}
+
 const int = (v: unknown, max: number) => Math.min(max, Math.max(0, Math.floor(Number(v)) || 0))
 /** Bangla digits typed on a Bangla keyboard count the same as 0-9. */
 export const asciiDigits = (v: unknown) => String(v ?? '').replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
@@ -239,31 +257,55 @@ export function extendPlan(userId: number, months: number) {
 }
 
 // ---------- share reward ----------
-/** Sharing the questions of this many different AI uses earns 1 credit. */
+/** Default for the admin's share reward: sharing the questions of this many different AI uses earns 1 credit. */
 export const SHARE_RUNS_PER_CREDIT = 5
+/** The admin's share reward setting: AI uses shared for 1 credit, 0 = reward off, at most 100. */
+export function shareRunsPerCredit() {
+  const v = getSetting('share_runs_per_credit')
+  if (v === undefined || v.trim() === '') return SHARE_RUNS_PER_CREDIT
+  const n = Math.floor(Number(asciiDigits(v).trim()))
+  return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : SHARE_RUNS_PER_CREDIT
+}
+// share_runs_paid = shared uses already turned into credits (or passed over while the reward was off), so a new
+// ratio only counts uses shared after the last credit; before this column the ratio was always 5
+{
+  const cols = new Set((db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name))
+  if (!cols.has('share_runs_paid')) {
+    db.exec('ALTER TABLE users ADD COLUMN share_runs_paid INTEGER NOT NULL DEFAULT 0')
+    db.prepare('UPDATE users SET share_runs_paid = share_credited * ?').run(SHARE_RUNS_PER_CREDIT)
+  }
+}
 const shareRuns = (userId: number) => (db.prepare('SELECT COUNT(*) n FROM share_rewards WHERE user_id = ?').get(userId) as { n: number }).n
 /**
- * Counts the AI uses whose questions this teacher has shared, and adds 1 credit for every 5.
+ * Counts the AI uses whose questions this teacher has shared, and adds 1 credit for every shareRunsPerCredit().
  * Only real uses count: the run id on a shared question must be one the server gave this same teacher for a
  * question-making call that finished. A use counts once, for ever (also after unshare, delete or sharing again).
- * Admins are left out. Returns the credits added now.
+ * Uses shared while the reward is off (0) never pay. Admins are left out. Returns the credits added now.
  */
 export function rewardSharedRuns(userId: number): number {
-  const u = db.prepare('SELECT role, share_credited FROM users WHERE id = ?').get(userId) as { role: string; share_credited: number } | undefined
+  const u = db.prepare('SELECT role, share_runs_paid FROM users WHERE id = ?').get(userId) as { role: string; share_runs_paid: number } | undefined
   if (!u || u.role === 'admin') return 0
   db.prepare(`INSERT OR IGNORE INTO share_rewards(user_id, run_id, created_at)
     SELECT DISTINCT q.owner_id, a.run, ? FROM questions q
     JOIN ai_usage a ON a.run = json_extract(q.data, '$.aiRun') AND a.user_id = q.owner_id AND a.ok = 1 AND a.task IN ('generate', 'analyze')
     WHERE q.owner_id = ? AND q.shared = 1 AND json_extract(q.data, '$.aiRun') IS NOT NULL`).run(Date.now(), userId)
-  const due = Math.floor(shareRuns(userId) / SHARE_RUNS_PER_CREDIT) - u.share_credited
+  const runs = shareRuns(userId), per = shareRunsPerCredit()
+  if (!per) {
+    db.prepare('UPDATE users SET share_runs_paid = ? WHERE id = ? AND share_runs_paid < ?').run(runs, userId, runs)
+    return 0
+  }
+  const due = Math.floor((runs - u.share_runs_paid) / per)
   if (due <= 0) return 0
-  // the guard on share_credited keeps two saves at once from paying the same credit twice
-  const r = db.prepare('UPDATE users SET credits = credits + ?, share_credited = share_credited + ? WHERE id = ? AND share_credited = ?').run(due, due, userId, u.share_credited)
+  // the guard on share_runs_paid keeps two saves at once from paying the same credit twice
+  const r = db.prepare('UPDATE users SET credits = credits + ?, share_credited = share_credited + ?, share_runs_paid = share_runs_paid + ? WHERE id = ? AND share_runs_paid = ?')
+    .run(due, due, due * per, userId, u.share_runs_paid)
   return r.changes ? due : 0
 }
-/** How far the teacher is from the next share credit. */
+/** How far the teacher is from the next share credit; null while the admin has the reward off. */
 export function shareProgress(userId: number) {
+  const per = shareRunsPerCredit()
+  if (!per) return null
   const runs = shareRuns(userId)
-  const earned = (db.prepare('SELECT share_credited n FROM users WHERE id = ?').get(userId) as { n: number } | undefined)?.n ?? 0
-  return { runs, earned, perCredit: SHARE_RUNS_PER_CREDIT, toNext: SHARE_RUNS_PER_CREDIT - (runs % SHARE_RUNS_PER_CREDIT) }
+  const u = db.prepare('SELECT share_credited n, share_runs_paid paid FROM users WHERE id = ?').get(userId) as { n: number; paid: number } | undefined
+  return { runs, earned: u?.n ?? 0, perCredit: per, toNext: per - (Math.max(0, runs - (u?.paid ?? 0)) % per) }
 }

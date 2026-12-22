@@ -2,6 +2,7 @@
 // Memory and instructions are built elsewhere (prompt.ts) and passed in as `system`,
 // so every model gets the same rules.
 import { AI_SCHEMA, DOC_SCHEMA, type ProviderKind } from '../../shared/types.ts'
+import { assertPublicUrl, BlockedUrl } from '../netguard.ts'
 
 export interface ProviderConfig { kind: ProviderKind; baseUrl: string; apiKey: string; model: string }
 export interface AiImage { mediaType: string; base64: string }
@@ -44,6 +45,7 @@ export function redactSecrets(text: string, key = '', baseUrl = ''): string {
 
 function mapError(err: unknown): AiError {
   if (err instanceof AiError) return err
+  if (err instanceof BlockedUrl) return new AiError('blocked_url', err.message)
   const e = err as { status?: number; name?: string; message?: string; code?: string }
   if (e?.name === 'AbortError' || e?.name === 'APIUserAbortError') return new AiError('aborted', 'থামানো হয়েছে')
   const s = e?.status
@@ -60,9 +62,15 @@ function mapError(err: unknown): AiError {
 const RETRYABLE = new Set(['rate_limit', 'server', 'connection', 'bad_output'])
 const RETRY_DELAYS: number[] = [] // no waiting on a busy model: the /ai/run route switches to the next one at once
 
+/** The base URL must still lead to a public address (Gemini has none: it always goes to Google). */
+/** A redirect could lead the call (and its key) to any address: AI calls never follow one. */
+const noRedirect = ((url: string | URL | Request, init?: RequestInit) => fetch(url, { ...init, redirect: 'error' })) as typeof fetch
+const guardAddress = (p: ProviderConfig) => (p.kind === 'gemini' ? Promise.resolve() : assertPublicUrl(p.baseUrl))
+
 export async function callAi(p: ProviderConfig, c: AiCall): Promise<AiOutput> {
   for (let attempt = 0; ; attempt++) {
     try {
+      await guardAddress(p)
       if (p.kind === 'anthropic') return await callAnthropic(p, c)
       if (p.kind === 'gemini') return await callGemini(p, c)
       return await callOpenAi(p, c)
@@ -78,7 +86,7 @@ export async function callAi(p: ProviderConfig, c: AiCall): Promise<AiOutput> {
 
 async function callAnthropic(p: ProviderConfig, c: AiCall): Promise<AiOutput> {
   const { default: Anthropic } = await import('@anthropic-ai/sdk')
-  const client = new Anthropic({ apiKey: p.apiKey, ...(p.baseUrl ? { baseURL: p.baseUrl } : {}) })
+  const client = new Anthropic({ apiKey: p.apiKey, fetch: noRedirect, ...(p.baseUrl ? { baseURL: p.baseUrl } : {}) })
   const content = [
     ...c.images.map((im) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: im.mediaType as 'image/jpeg', data: im.base64 } })),
     { type: 'text' as const, text: c.text },
@@ -100,7 +108,7 @@ async function callAnthropic(p: ProviderConfig, c: AiCall): Promise<AiOutput> {
 async function callOpenAi(p: ProviderConfig, c: AiCall): Promise<AiOutput> {
   const { default: OpenAI } = await import('openai')
   // maxRetries 0: retries and model switching are handled by callAi and the /ai/run route
-  const client = new OpenAI({ apiKey: p.apiKey || 'none', maxRetries: 0, ...(p.baseUrl ? { baseURL: p.baseUrl } : {}) })
+  const client = new OpenAI({ apiKey: p.apiKey || 'none', fetch: noRedirect, maxRetries: 0, ...(p.baseUrl ? { baseURL: p.baseUrl } : {}) })
   const content = [
     { type: 'text' as const, text: c.text },
     ...c.images.map((im) => ({ type: 'image_url' as const, image_url: { url: `data:${im.mediaType};base64,${im.base64}` } })),
@@ -162,9 +170,10 @@ async function callGemini(p: ProviderConfig, c: AiCall): Promise<AiOutput> {
 
 export async function listModels(p: ProviderConfig): Promise<string[]> {
   try {
+    await guardAddress(p)
     if (p.kind === 'anthropic') {
       const { default: Anthropic } = await import('@anthropic-ai/sdk')
-      const client = new Anthropic({ apiKey: p.apiKey, ...(p.baseUrl ? { baseURL: p.baseUrl } : {}) })
+      const client = new Anthropic({ apiKey: p.apiKey, fetch: noRedirect, ...(p.baseUrl ? { baseURL: p.baseUrl } : {}) })
       const out: string[] = []
       for await (const m of client.models.list({ limit: 100 })) out.push(m.id)
       return out
@@ -177,9 +186,13 @@ export async function listModels(p: ProviderConfig): Promise<string[]> {
       return out
     }
     const { default: OpenAI } = await import('openai')
-    const client = new OpenAI({ apiKey: p.apiKey || 'none', ...(p.baseUrl ? { baseURL: p.baseUrl } : {}) })
+    const client = new OpenAI({ apiKey: p.apiKey || 'none', fetch: noRedirect, ...(p.baseUrl ? { baseURL: p.baseUrl } : {}) })
     const out: string[] = []
     for await (const m of client.models.list()) out.push(m.id)
     return out.sort()
-  } catch (err) { throw mapError(err) }
+  } catch (err) {
+    const e = mapError(err)
+    e.message = redactSecrets(e.message, p.apiKey, p.baseUrl)
+    throw e
+  }
 }

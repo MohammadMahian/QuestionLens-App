@@ -102,8 +102,8 @@ describe('ModelGate', () => {
   })
 
   it('keeps the admin numbers in range', () => {
-    expect(cleanLimits({ maxParallel: 0, rpm: -5 })).toEqual({ maxParallel: 4, rpm: 0 })
-    expect(cleanLimits({ maxParallel: 500, rpm: 99999 })).toEqual({ maxParallel: 100, rpm: 10000 })
+    expect(cleanLimits({ maxParallel: 0, rpm: -5, rpd: -1 })).toEqual({ maxParallel: 4, rpm: 0, rpd: 0 })
+    expect(cleanLimits({ maxParallel: 500, rpm: 99999, rpd: 5_000_000 })).toEqual({ maxParallel: 100, rpm: 10000, rpd: 1_000_000 })
   })
 })
 

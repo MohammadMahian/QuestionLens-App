@@ -13,6 +13,8 @@ export default defineConfig({
   },
   test: {
     root: '.',
+    // tests never open the real data/secret.key: without this, importing auth.ts reads (or makes) it
+    env: { QL_SECRET: 'made-up-vitest-secret-not-a-real-key' },
     include: ['client/src/**/*.test.ts', 'shared/**/*.test.ts', 'server/**/*.test.ts'],
   },
 })

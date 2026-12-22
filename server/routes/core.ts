@@ -4,8 +4,10 @@ import { notifyPasswordChanged } from '../mail.ts'
 import { db, getSetting, sampleKey } from '../db.ts'
 import {
   hashPassword, verifyPassword, createSession, destroySession, requireUser, findUserForLogin, toUser,
-  loginBlocked, noteLoginFail, clearLoginFails, endSessions, sessionToken, isSecure, verifyDummyAsync, verifyPasswordAsync,
+  loginBlocked, noteLoginFail, clearLoginFails, endSessions, sessionToken, isSecure, verifyDummyAsync, verifyPasswordAsync, type UserRow,
 } from '../auth.ts'
+import { twoFaEnabled, startPending, finishPending, bindOf } from '../twofa.ts'
+import { audit, alertAdmins, isNewAdminIp } from '../audit.ts'
 import { canSavePaper, activePackage, limitsFor, bn, rewardSharedRuns } from '../plan.ts'
 import { noteQuality } from '../ai/health.ts'
 import { stemHash } from './ai.ts'
@@ -52,12 +54,43 @@ core.post('/login', async (req, res) => {
   }
   if (!row || !ok) {
     noteLoginFail(key); noteLoginFail(acct)
+    if (row?.role === 'admin') audit({ adminId: row.id, ip: req.ip ?? '' }, 'login_fail', row.id)
     return void res.status(401).json({ error: 'bad_login' })
   }
   clearLoginFails(key)
-  createSession(res, row.id, isSecure(req))
+  // an admin with an authenticator app: the right password only opens the code step, not a session
+  if (row.role === 'admin' && twoFaEnabled(row.id)) return void res.json({ need2fa: true, token: startPending(row.id, bindOf(req)) })
+  createSession(res, row.id, isSecure(req), false, sessionToken(req))
+  if (row.role === 'admin') adminLoggedIn(row, req.ip ?? '', req.headers['user-agent'])
   res.json({ user: toUser(row) })
 })
+
+// the code step: the token from /login (5 minutes, once, 5 tries) and the app's code or a recovery code
+core.post('/login/2fa', (req, res) => {
+  const b = req.body ?? {}
+  const r = finishPending(b.token, bindOf(req), { code: b.code, recoveryCode: b.recoveryCode })
+  if (!r.ok) {
+    if (r.error === 'locked') return void res.status(429).json({ error: 'too_many', message: 'অনেকবার ভুল কোড হয়েছে। ১৫ মিনিট পরে আবার চেষ্টা করুন।' })
+    if (r.error === 'expired') return void res.status(401).json({ error: '2fa_expired', message: 'সময় শেষ — আবার পাসওয়ার্ড দিয়ে লগইন করুন।' })
+    audit({ adminId: null, ip: req.ip ?? '' }, 'login_2fa_fail', '', { reason: r.error })
+    return void res.status(401).json({ error: 'bad_code', message: 'কোডটি ঠিক নয়। অ্যাপে এখন যে কোড দেখাচ্ছে সেটি দিন।' })
+  }
+  const row = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(r.userId) as UserRow | undefined
+  if (!row) return void res.status(401).json({ error: 'bad_login' })
+  createSession(res, row.id, isSecure(req), true, sessionToken(req))
+  adminLoggedIn(row, req.ip ?? '', req.headers['user-agent'])
+  res.json({ user: toUser(row) })
+})
+
+/** An admin is in: written to the audit log, and every admin is emailed when it is from an address never seen before. */
+function adminLoggedIn(row: UserRow, ip: string, agent: string | undefined) {
+  const fresh = isNewAdminIp(row.id, ip)
+  audit({ adminId: row.id, ip }, 'login_ok', row.id, { agent: String(agent ?? '').slice(0, 160), newIp: fresh })
+  if (fresh) alertAdmins('Admin login from a new address · নতুন ঠিকানা থেকে অ্যাডমিন লগইন', [
+    `Admin "${row.username}" logged in from a new address: ${ip} (${String(agent ?? '').slice(0, 120)}) at ${new Date().toISOString()}.`,
+    `অ্যাডমিন "${row.username}" নতুন একটি ঠিকানা থেকে লগইন করেছেন: ${ip}।`,
+  ])
+}
 
 core.post('/logout', (req, res) => { destroySession(req, res); res.json({ ok: true }) })
 

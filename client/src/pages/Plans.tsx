@@ -1,13 +1,14 @@
 // Subscription page (from the main menu): one price table (free, limit packages, unlimited) with a
 // plan-length switch, then credits, then the teacher's own plan and usage.
 import { useEffect, useState } from 'react'
-import { ArrowRight, Check, Minus } from 'lucide-react'
+import { ArrowRight, Check } from 'lucide-react'
 import { useT, useUi, uiNum } from '../store/ui.ts'
 import { api } from '../lib/api.ts'
 import { Button, Spinner, cx } from '../components/ui.tsx'
 import { PayLogo, PAY_METHODS } from '../components/PayLogo.tsx'
 import { BuyModal, PlanCard, type Offer, type PlanInfo } from './Account.tsx'
 import { takaToCredits, CUSTOM_MAX_TAKA } from '../../../shared/credits.ts'
+import { planFeatures, type PlanFeature } from '../lib/planFeatures.ts'
 
 type Months = '1' | '6' | '12'
 const MONTHS: Months[] = ['1', '6', '12']
@@ -65,24 +66,16 @@ export function PlansPage() {
 
   const rows: { label: string; value: (x: Tier) => number | null; unit: (n: number) => string }[] = [
     { label: t('AI ব্যবহার, দিনে', 'AI uses a day'), value: (x) => x.ai, unit: (n) => t(`${uiNum(n)} বার`, `${n}`) },
-    { label: t('ছবি থেকে প্রশ্ন, দিনে', 'Pictures a day'), value: (x) => x.images, unit: (n) => t(`${uiNum(n)}টি`, `${n}`) },
+    { label: t('ছবি/পাতা থেকে প্রশ্ন, দিনে', 'Pictures/pages a day'), value: (x) => x.images, unit: (n) => t(`${uiNum(n)}টি`, `${n}`) },
     { label: t('প্রশ্নপত্র সংরক্ষণ', 'Saved papers'), value: (x) => x.papers, unit: (n) => t(`${uiNum(n)}টি`, `${n}`) },
   ]
 
-  // the full service list; every plan has all of it today (`in` is there for a feature a plan may leave out later)
-  const all = () => true
-  const services: { name: string; detail?: string; in: (x: Tier) => boolean }[] = [
-    { name: t('AI দিয়ে প্রশ্ন তৈরি', 'AI question writing'), detail: t('বহুনির্বাচনি, সৃজনশীল, সংক্ষিপ্ত ও অন্যান্য, সহজ/মধ্যম/কঠিন', 'MCQ, creative, short and more, easy/medium/hard'), in: all },
-    { name: t('বোর্ড প্যাটার্নে পূর্ণ প্রশ্নপত্র', 'Full board-pattern paper'), in: all },
-    { name: t('ছবি বা বইয়ের পাতা থেকে প্রশ্ন', 'Questions from photos or book pages'), in: all },
-    { name: t('স্লাইড / প্রেজেন্টেশন', 'Slides / presentation'), detail: t('PowerPoint হিসেবে নামানো যায়', 'Download as PowerPoint'), in: all },
-    { name: t('অ্যাসাইনমেন্ট', 'Assignment'), detail: t('Word ও PDF', 'Word and PDF'), in: all },
-    { name: t('লেকচার নোট', 'Lecture notes'), detail: t('ক্লাস নোট ও ছাত্রদের পড়ার নোট, Word ও PDF', 'Class notes and student study notes, Word and PDF'), in: all },
-    { name: t('প্রশ্ন ব্যাংক', 'Question bank'), detail: t('নিজের ও অন্য শিক্ষকদের শেয়ার করা প্রশ্ন', 'Your own and other teachers’ shared questions'), in: all },
-    { name: t('প্রশ্নপত্র সাজানো ও একাধিক সেট', 'Paper layout and multiple sets'), in: all },
-    { name: t('OMR শিট', 'OMR sheet'), in: all },
-    { name: t('Word ও PDF ডাউনলোড', 'Word and PDF download'), in: all },
-  ]
+  // the full service list, in groups; every plan has all of it (the same list is shown to the admin)
+  const groups = planFeatures(t, { rate: plan.creditRate ?? 1, minTaka: plan.creditMin ?? 30, sharePer: plan.sharePerCredit ?? 0 })
+  /** credits only matter while daily limits apply: the unlimited column says they are not needed */
+  const cell = (f: PlanFeature, x: Tier) => f.limitedOnly && x.id === 'unlimited'
+    ? <span className="text-[11px] text-slate-400 sm:text-xs">{t('লাগে না', 'Not needed')}</span>
+    : <Check className="mx-auto size-4 text-emerald-600" aria-label={t('আছে', 'Included')} />
 
   const priceBlock = (x: Tier) => {
     if (!x.prices) return <><span className="text-4xl font-semibold tracking-tight">৳{uiNum(0)}</span><p className="mt-1 text-sm text-slate-500">{t('সবসময়', 'Forever')}</p></>
@@ -172,7 +165,24 @@ export function PlansPage() {
           <h2 className="text-xl font-semibold">{t('কোন প্ল্যানে কী পাবেন', 'What each plan includes')}</h2>
           <p className="mt-1 text-sm text-slate-500">{t('সব প্ল্যানেই সব সুবিধা আছে। তফাত শুধু দিনে কতবার ব্যবহার করা যায়।', 'Every plan has every feature. Only the daily amounts differ.')}</p>
         </div>
-        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        {/* phones: one grouped list (the same in every plan), so nothing is squeezed into narrow columns */}
+        <div className="space-y-3 sm:hidden">
+          {groups.map((g) => (
+            <div key={g.title} className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+              <h3 className="text-sm font-semibold text-slate-500">{g.title}</h3>
+              <ul className="mt-2 space-y-2.5 text-sm">
+                {g.items.map((f) => (
+                  <li key={f.name} className="flex gap-2">
+                    <Check className="mt-0.5 size-4 shrink-0 text-emerald-600" aria-hidden />
+                    <span>{f.name}{f.limitedOnly && <span className="text-slate-500"> {t('(আনলিমিটেডে লাগে না)', '(not needed on unlimited)')}</span>}
+                      {f.detail && <span className="block text-xs text-slate-500">{f.detail}</span>}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white max-sm:hidden dark:border-slate-800 dark:bg-slate-900">
           <table className="w-full table-fixed text-xs sm:text-sm">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800">
@@ -187,18 +197,21 @@ export function PlansPage() {
                   {tiers.map((x) => { const v = r.value(x); return <td key={x.id} className={cx('px-1 py-2.5 text-center tabular-nums sm:px-3', v === null ? 'font-medium text-brand-700 dark:text-brand-300' : 'font-medium')}>{v === null ? t('সীমাহীন', 'Unlimited') : r.unit(v)}</td> })}
                 </tr>
               ))}
-              {services.map((sv) => (
-                <tr key={sv.name}>
-                  <th scope="row" className="px-3 py-2.5 text-left font-normal sm:px-4">{sv.name}{sv.detail && <span className="block text-[11px] text-slate-500 sm:text-xs">{sv.detail}</span>}</th>
-                  {tiers.map((x) => <td key={x.id} className="px-1 py-2.5 text-center sm:px-3">{sv.in(x)
-                    ? <Check className="mx-auto size-4 text-emerald-600" aria-label={t('আছে', 'Included')} />
-                    : <Minus className="mx-auto size-4 text-slate-300" aria-label={t('নেই', 'Not included')} />}</td>)}
-                </tr>
-              ))}
+              {groups.map((g) => [
+                <tr key={g.title} className="bg-slate-50 dark:bg-slate-800/50">
+                  <th scope="colgroup" colSpan={tiers.length + 1} className="px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-slate-500 sm:px-4">{g.title}</th>
+                </tr>,
+                ...g.items.map((f) => (
+                  <tr key={f.name}>
+                    <th scope="row" className="px-3 py-2.5 text-left font-normal sm:px-4">{f.name}{f.detail && <span className="block text-[11px] text-slate-500 sm:text-xs">{f.detail}</span>}</th>
+                    {tiers.map((x) => <td key={x.id} className="px-1 py-2.5 text-center sm:px-3">{cell(f, x)}</td>)}
+                  </tr>
+                )),
+              ])}
             </tbody>
           </table>
         </div>
-        <p className="text-center text-xs text-slate-500">{t('প্রশ্ন, বোর্ড প্যাটার্ন, স্লাইড, অ্যাসাইনমেন্ট আর নোট — প্রতিবার বানানো ১ বার AI ব্যবহার হিসেবে গোনা হয়।', 'Questions, board pattern, slides, assignments and notes each count as 1 AI use.')}</p>
+        <p className="text-center text-xs text-slate-500">{t('প্রশ্ন, বোর্ড প্যাটার্ন, স্লাইড, অ্যাসাইনমেন্ট আর নোট — প্রতিবার বানানো ১ বার AI ব্যবহার হিসেবে গোনা হয়; ছবি থেকে প্রশ্নে প্রতিটি ছবি/পাতা দৈনিক ছবির সীমা থেকে কাটে। সবার জন্য সাইট ঠিক রাখতে আনলিমিটেডেও অ্যাডমিন ন্যায্য সীমা রাখতে পারেন।', 'Questions, board pattern, slides, assignments and notes each count as 1 AI use; each picture/page counts against the daily picture limit. To keep the site fair for everyone, the admin may set fair-use limits even on unlimited.')}</p>
       </section>
 
       <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 text-sm text-slate-500">
@@ -217,7 +230,8 @@ export function PlansPage() {
               <h2 className="text-lg font-semibold">{t('যতটুকু ব্যবহার, ততটুকু টাকা', 'Pay only for what you use')}</h2>
               <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
                 {rate === 1 ? t('১ টাকা = ১ বার AI ব্যবহার।', '1 taka = 1 AI use.') : t(`১ টাকা = ${uiNum(rate)} বার AI ব্যবহার।`, `1 taka = ${rate} AI uses.`)}{' '}
-                {t('দৈনিক লিমিট শেষ হলে ক্রেডিট থেকে কাটা হয় (১ বার AI বা ১টি ছবি = ১ ক্রেডিট), মেয়াদ শেষ হয় না। মাসিক প্যাকেজ আগের মতোই থাকছে।', 'Credits are used after the daily limit (1 AI use or 1 picture = 1 credit) and never expire. Monthly packages stay as they are.')}</p>
+                {t('দৈনিক লিমিট শেষ হলে ক্রেডিট থেকে কাটা হয় (১ বার AI বা ১টি ছবি = ১ ক্রেডিট), মেয়াদ শেষ হয় না। মাসিক প্যাকেজ আগের মতোই থাকছে।', 'Credits are used after the daily limit (1 AI use or 1 picture = 1 credit) and never expire. Monthly packages stay as they are.')}
+                {!!plan.sharePerCredit && t(` প্রশ্ন ব্যাংকে ${uiNum(plan.sharePerCredit)}টি আলাদা AI ব্যবহারের প্রশ্ন শেয়ার করলে ১ ক্রেডিট ফ্রি।`, ` Share questions from ${plan.sharePerCredit} different AI uses in the bank and get 1 credit free.`)}</p>
             </div>
             {plan.credits > 0 && <span className="rounded-full bg-amber-50 px-3 py-1 text-sm font-medium text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">{t(`আপনার আছে ${uiNum(plan.credits)} ক্রেডিট`, `You have ${plan.credits} credits`)}</span>}
           </div>

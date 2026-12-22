@@ -1,13 +1,18 @@
 // Admin panel API: users, AI providers, taxonomy, memory, usage, stats.
 import { Router } from 'express'
 import { db, getSetting, sampleKey, setSetting } from '../db.ts'
-import { requireUser, requireAdmin, hashPassword, encrypt, decrypt } from '../auth.ts'
+import { requireUser, requireAdmin, hashPassword, encrypt, decrypt, verifyPasswordAsync, loginBlocked, noteLoginFail, clearLoginFails, endSessions, sessionToken } from '../auth.ts'
+import { stepUpBlock, requireStepUp, twoFaStatus, beginSetup, enableTwoFa, disableTwoFa, checkCode, checkSecond, newRecoveryCodes, markVerified, twoFaLocked, noteTwoFaFail, clearTwoFaFails, STEP_UP_MS } from '../twofa.ts'
 import { callAi, listModels, AiError, redactSecrets } from '../ai/providers.ts'
 import { PROVIDER_CATEGORIES } from '../../shared/types.ts'
 import type { ProviderInfo, MemoryRule, MemoryExample, MemoryCorrection, Question } from '../../shared/types.ts'
 import { modelReport } from '../ai/health.ts'
-import { extendPlan, extendPackage, addCredits, packages, retiredPackages, creditPacks, cleanPackages, cleanPacks, savePackages, startOfDay, asciiDigits, PLAN_MONTHS, creditRate, creditMinTaka, CUSTOM_MAX_TAKA } from '../plan.ts'
+import { aiLive } from './ai.ts'
+import { extendPlan, extendPackage, addCredits, packages, retiredPackages, creditPacks, cleanPackages, cleanPacks, savePackages, startOfDay, asciiDigits, PLAN_MONTHS, creditRate, creditMinTaka, CUSTOM_MAX_TAKA, creditSettingsError, shareRunsPerCredit } from '../plan.ts'
 import { mailReady, sendMail, testMail } from '../mail.ts'
+import { baseUrlProblem } from '../netguard.ts'
+import { audit, alertAdmins, listAudit, auditActions } from '../audit.ts'
+import { spendState, SPEND_CAP_MAX } from '../spend.ts'
 import { greetApproved } from '../notices.ts'
 
 export const admin = Router()
@@ -15,6 +20,85 @@ admin.use(requireUser, requireAdmin)
 
 const now = () => Date.now()
 const fail = (res: import('express').Response, code: string, status = 400) => void res.status(status).json({ error: code })
+/** Sensitive actions (keys, money, admin accounts) need a 2FA code from the last 10 minutes; false = refused and answered. */
+function stepUpOk(req: import('express').Request, res: import('express').Response): boolean {
+  const block = stepUpBlock(req.user!.id, req.twoFaAt)
+  if (block) res.status(403).json(block)
+  return !block
+}
+
+// ---------- two-factor sign-in (authenticator app) ----------
+admin.get('/2fa', (req, res) => {
+  const at = req.twoFaAt ?? 0
+  res.set('Cache-Control', 'no-store').json({ ...twoFaStatus(req.user!.id), verifiedUntil: at && at + STEP_UP_MS > now() ? at + STEP_UP_MS : null })
+})
+
+/** The current password again (someone at an unlocked computer must not set up their own phone); throttled like login. */
+async function passwordOk(req: import('express').Request, res: import('express').Response): Promise<boolean> {
+  const key = `pw|${req.user!.id}`
+  if (loginBlocked(key)) { res.status(429).json({ error: 'too_many', message: 'অনেকবার ভুল পাসওয়ার্ড হয়েছে। ১৫ মিনিট পরে আবার চেষ্টা করুন।' }); return false }
+  const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user!.id) as { password_hash: string }
+  if (!(await verifyPasswordAsync(String(req.body?.password ?? ''), row.password_hash))) { noteLoginFail(key); fail(res, 'bad_password'); return false }
+  clearLoginFails(key)
+  return true
+}
+/** A code check that counts wrong codes toward the 15-minute lock. */
+function codeOk(req: import('express').Request, res: import('express').Response, recoveryAllowed: boolean): boolean {
+  const id = req.user!.id
+  if (twoFaLocked(id)) { res.status(429).json({ error: 'too_many', message: 'অনেকবার ভুল কোড হয়েছে। ১৫ মিনিট পরে আবার চেষ্টা করুন।' }); return false }
+  const b = req.body ?? {}
+  const ok = recoveryAllowed ? checkSecond(id, { code: b.code, recoveryCode: b.recoveryCode }) : checkCode(id, b.code)
+  if (!ok) { noteTwoFaFail(id); audit(req, '2fa_fail', id); res.status(400).json({ error: 'bad_code', message: 'কোডটি ঠিক নয়। অ্যাপে এখন যে কোড দেখাচ্ছে সেটি দিন।' }); return false }
+  clearTwoFaFails(id)
+  return true
+}
+
+// setting up is always allowed (it is how an admin meets the "2FA required" rule); the secret is shown once
+admin.post('/2fa/setup', async (req, res) => {
+  if (!(await passwordOk(req, res))) return
+  const s = beginSetup(req.user!.id)
+  if (!s) return void res.status(409).json({ error: 'already_on', message: 'দুই-ধাপের যাচাই আগেই চালু আছে' })
+  audit(req, '2fa_setup', req.user!.id)
+  res.set('Cache-Control', 'no-store').json(s)
+})
+admin.post('/2fa/enable', (req, res) => {
+  const id = req.user!.id
+  if (twoFaLocked(id)) return void res.status(429).json({ error: 'too_many', message: 'অনেকবার ভুল কোড হয়েছে। ১৫ মিনিট পরে আবার চেষ্টা করুন।' })
+  const codes = enableTwoFa(id, req.body?.code)
+  if (!codes) { noteTwoFaFail(id); return void res.status(400).json({ error: 'bad_code', message: 'কোডটি মেলেনি। অ্যাপে এখন যে কোড দেখাচ্ছে সেটি দিন (ফোনের সময় ঠিক আছে কিনা দেখুন)।' }) }
+  clearTwoFaFails(id)
+  const token = sessionToken(req)
+  markVerified(token)
+  endSessions(id, token) // other devices must log in again, now with the code
+  audit(req, '2fa_enable', id)
+  alertAdmins('Two-step sign-in turned on · দুই-ধাপের যাচাই চালু হয়েছে', [`Admin "${req.user!.username}" turned on two-step sign-in from ${req.ip ?? '?'}.`, `অ্যাডমিন "${req.user!.username}" দুই-ধাপের যাচাই চালু করেছেন (${req.ip ?? '?'})।`])
+  res.set('Cache-Control', 'no-store').json({ codes })
+})
+/** Step-up: a fresh code makes sensitive actions work for the next 10 minutes of this session. */
+admin.post('/2fa/verify', (req, res) => {
+  if (!codeOk(req, res, true)) return
+  markVerified(sessionToken(req))
+  res.json({ ok: true, verifiedUntil: now() + STEP_UP_MS })
+})
+admin.post('/2fa/disable', async (req, res) => {
+  if (!(await passwordOk(req, res))) return
+  if (!codeOk(req, res, true)) return
+  const token = sessionToken(req)
+  disableTwoFa(req.user!.id)
+  db.prepare('UPDATE sessions SET totp_verified_at = NULL WHERE token = ?').run(token ?? '')
+  endSessions(req.user!.id, token)
+  audit(req, '2fa_disable', req.user!.id)
+  alertAdmins('Two-step sign-in turned OFF · দুই-ধাপের যাচাই বন্ধ করা হয়েছে', [`Admin "${req.user!.username}" turned off two-step sign-in from ${req.ip ?? '?'}.`, `অ্যাডমিন "${req.user!.username}" দুই-ধাপের যাচাই বন্ধ করেছেন (${req.ip ?? '?'})।`])
+  res.json({ ok: true })
+})
+admin.post('/2fa/recovery-codes', (req, res) => {
+  if (!twoFaStatus(req.user!.id).enabled) return void res.status(409).json({ error: '2fa_off' })
+  // only the app's code: a recovery code must not be able to mint new ones
+  if (!codeOk(req, res, false)) return
+  markVerified(sessionToken(req))
+  audit(req, '2fa_recovery_codes', req.user!.id)
+  res.set('Cache-Control', 'no-store').json({ codes: newRecoveryCodes(req.user!.id) })
+})
 
 // ---------- users ----------
 admin.get('/users', (_req, res) => {
@@ -42,12 +126,14 @@ admin.post('/users', (req, res) => {
   const { username, name, password, role, dailyAiLimit } = req.body ?? {}
   if (!String(username ?? '').trim()) return fail(res, 'username_required')
   if (String(password ?? '').length < 6) return fail(res, 'short')
+  if (role === 'admin' && !stepUpOk(req, res)) return
   try {
     const r = db.prepare('INSERT INTO users(username, name, password_hash, role, daily_ai_limit, created_at) VALUES(?, ?, ?, ?, ?, ?)')
       .run(String(username).trim(), String(name || username).trim(), hashPassword(String(password)), role === 'admin' ? 'admin' : 'teacher', limitOf(dailyAiLimit), now())
     const plan = planOfBody(req.body ?? {})
     if (plan) db.prepare('UPDATE users SET plan_kind = ?, plan_until = ? WHERE id = ?').run(plan.kind, plan.until, Number(r.lastInsertRowid))
     else db.prepare("UPDATE users SET plan_kind = 'unlimited' WHERE id = ?").run(Number(r.lastInsertRowid))
+    audit(req, 'user_create', Number(r.lastInsertRowid), { username: String(username).trim(), role: role === 'admin' ? 'admin' : 'teacher', plan: plan?.kind ?? 'unlimited', dailyAiLimit: limitOf(dailyAiLimit) })
     res.json({ id: Number(r.lastInsertRowid) })
   } catch { fail(res, 'username_taken', 409) }
 })
@@ -60,10 +146,19 @@ admin.put('/users/:id', (req, res) => {
   if (password && String(password).length < 6) return fail(res, 'short')
   if (name !== undefined && !String(name).trim()) return fail(res, 'name_required')
   if (role !== undefined && role !== 'admin' && role !== 'teacher') return fail(res, 'invalid')
-  if (!db.prepare('SELECT 1 FROM users WHERE id = ?').get(id)) return fail(res, 'not_found', 404)
+  const cur = db.prepare('SELECT role, plan_kind, plan_until, package_id, package_until, credits FROM users WHERE id = ?').get(id) as
+    { role: string; plan_kind: string; plan_until: number | null; package_id: string | null; package_until: number | null; credits: number } | undefined
+  if (!cur) return fail(res, 'not_found', 404)
   // package and credits: the admin can correct a wrong approval or give some back
   const pkg = req.body?.packageId
   if (pkg !== undefined && pkg !== null && pkg !== '' && ![...packages(), ...retiredPackages()].some((p) => p.id === pkg)) return fail(res, 'invalid')
+  // a fresh 2FA code for: any change to an admin account, a role change, or giving plans, packages or credits
+  const plan0 = planOfBody(req.body ?? {})
+  const roleChange = role !== undefined && role !== cur.role
+  const money = (plan0 && (plan0.kind !== cur.plan_kind || (plan0.until ?? null) !== (cur.plan_until ?? null)))
+    || (pkg !== undefined && ((pkg || null) !== cur.package_id || (pkg && (Number(req.body?.packageUntil) || null) !== cur.package_until)))
+    || (req.body?.credits !== undefined && Math.min(1_000_000, Math.max(0, Math.floor(Number(req.body.credits)) || 0)) !== cur.credits)
+  if ((cur.role === 'admin' || roleChange || money) && !stepUpOk(req, res)) return
   db.prepare('UPDATE users SET name = COALESCE(?, name), role = COALESCE(?, role), active = COALESCE(?, active) WHERE id = ?')
     .run(name === undefined ? null : String(name).trim(), role ?? null, active === undefined ? null : active ? 1 : 0, id)
   // the teacher's own AI limit changes only when the admin sends it
@@ -83,13 +178,23 @@ admin.put('/users/:id', (req, res) => {
     db.prepare('UPDATE users SET package_id = ?, package_until = ? WHERE id = ?').run(pkg || null, pkg ? until : null, id)
   }
   if (req.body?.credits !== undefined) db.prepare('UPDATE users SET credits = ? WHERE id = ?').run(Math.min(1_000_000, Math.max(0, Math.floor(Number(req.body.credits)) || 0)), id)
-  if (active === false) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id)
+  // a new role starts with a new login (an admin session is shorter and may need the 2FA step)
+  if (active === false || roleChange) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id)
+  const b0 = req.body ?? {}
+  audit(req, 'user_update', id, {
+    ...(roleChange ? { role: { from: cur.role, to: role } } : {}), ...(active !== undefined ? { active: !!active } : {}),
+    ...(plan ? { plan: { from: cur.plan_kind, to: plan.kind, until: plan.until } } : {}), ...(pkg !== undefined ? { package: { from: cur.package_id, to: pkg || null } } : {}),
+    ...(b0.credits !== undefined ? { credits: { from: cur.credits, to: Math.min(1_000_000, Math.max(0, Math.floor(Number(b0.credits)) || 0)) } } : {}),
+    ...(dailyAiLimit !== undefined ? { dailyAiLimit: limitOf(dailyAiLimit) } : {}), ...(b0.freeAi !== undefined ? { freeAi: limitOf(b0.freeAi), freeImages: limitOf(b0.freeImages), freePapers: limitOf(b0.freePapers) } : {}),
+    ...(password ? { passwordReset: true } : {}), ...(name !== undefined ? { name: String(name).trim() } : {}),
+  })
   res.json({ ok: true })
 })
 
 admin.delete('/users/:id', (req, res) => {
   const id = Number(req.params.id)
   if (id === req.user!.id) return fail(res, 'self')
+  if ((db.prepare('SELECT role FROM users WHERE id = ?').get(id) as { role: string } | undefined)?.role === 'admin' && !stepUpOk(req, res)) return
   // the teacher's questions stay in the bank, with the admin, shared or private as they were;
   // their payment history stays too (it keeps the username). All or nothing.
   db.exec('BEGIN')
@@ -99,49 +204,69 @@ admin.delete('/users/:id', (req, res) => {
     db.prepare('DELETE FROM users WHERE id = ?').run(id)
     db.exec('COMMIT')
   } catch (e) { db.exec('ROLLBACK'); throw e }
+  audit(req, 'user_delete', id)
   res.json({ ok: true })
 })
 
 // ---------- AI providers ----------
-interface PRow { id: number; name: string; kind: ProviderInfo['kind']; base_url: string; api_key_enc: string; model: string; vision: number; enabled: number; is_default: number; auto_off_at?: number | null; auto_off_reason?: string; tier: string; category: string; max_parallel: number; rpm: number }
+interface PRow { id: number; name: string; kind: ProviderInfo['kind']; base_url: string; api_key_enc: string; model: string; vision: number; enabled: number; is_default: number; auto_off_at?: number | null; auto_off_reason?: string; tier: string; category: string; max_parallel: number; rpm: number; rpd: number; limit_scope: string }
 const tierOf = (v: unknown, d = 'free') => (v === 'free' || v === 'paid' ? v : d)
 const catOf = (v: unknown, d = 'text') => ((PROVIDER_CATEGORIES as readonly string[]).includes(String(v)) ? String(v) : d)
-const toInfo = (r: PRow): ProviderInfo => ({ id: r.id, name: r.name, kind: r.kind, baseUrl: r.base_url, model: r.model, vision: !!r.vision, enabled: !!r.enabled, isDefault: !!r.is_default, hasKey: !!r.api_key_enc, autoOffAt: r.enabled ? null : r.auto_off_at ?? null, autoOffReason: r.auto_off_reason ?? '', tier: tierOf(r.tier) as ProviderInfo['tier'], category: catOf(r.category) as ProviderInfo['category'], maxParallel: r.max_parallel ?? 4, rpm: r.rpm ?? 0 })
-/** The line limits from the form: whole numbers, calls at once 1-100, calls per minute 0-10000; null when out of range. */
-function gateLimits(b: { maxParallel?: unknown; rpm?: unknown }, d: { max_parallel: number; rpm: number }) {
+const toInfo = (r: PRow): ProviderInfo => ({ id: r.id, name: r.name, kind: r.kind, baseUrl: r.base_url, model: r.model, vision: !!r.vision, enabled: !!r.enabled, isDefault: !!r.is_default, hasKey: !!r.api_key_enc, autoOffAt: r.enabled ? null : r.auto_off_at ?? null, autoOffReason: r.auto_off_reason ?? '', tier: tierOf(r.tier) as ProviderInfo['tier'], category: catOf(r.category) as ProviderInfo['category'], maxParallel: r.max_parallel ?? 4, rpm: r.rpm ?? 0, rpd: r.rpd ?? 0, limitScope: r.limit_scope === 'account' ? 'account' : 'model' })
+/**
+ * The line limits from the form: whole numbers, calls at once 1-100, calls per minute 0-10000, calls per day 0-1000000,
+ * and whether they are for the model or the whole account; null when out of range.
+ */
+export function gateLimits(b: { maxParallel?: unknown; rpm?: unknown; rpd?: unknown; limitScope?: unknown }, d: { max_parallel: number; rpm: number; rpd: number; limit_scope: string }) {
   const num = (v: unknown, def: number) => (v === undefined || v === null || v === '' ? def : Number(v))
-  const maxParallel = num(b.maxParallel, d.max_parallel), rpm = num(b.rpm, d.rpm)
+  const maxParallel = num(b.maxParallel, d.max_parallel), rpm = num(b.rpm, d.rpm), rpd = num(b.rpd, d.rpd)
   if (!Number.isInteger(maxParallel) || maxParallel < 1 || maxParallel > 100 || !Number.isInteger(rpm) || rpm < 0 || rpm > 10000) return null
-  return { maxParallel, rpm }
+  if (!Number.isInteger(rpd) || rpd < 0 || rpd > 1_000_000) return null
+  const limitScope = b.limitScope === undefined ? d.limit_scope : b.limitScope
+  if (limitScope !== 'model' && limitScope !== 'account') return null
+  return { maxParallel, rpm, rpd, limitScope }
 }
 const badLimits = (res: import('express').Response) =>
-  void res.status(400).json({ error: 'invalid', message: 'একসাথে কল ১–১০০ এবং মিনিটে কল ০–১০০০০ এর মধ্যে পূর্ণ সংখ্যা দিন' })
+  void res.status(400).json({ error: 'invalid', message: 'একসাথে কল ১–১০০, মিনিটে কল ০–১০০০০ ও দিনে কল ০–১০০০০০০ এর মধ্যে পূর্ণ সংখ্যা দিন; সীমা মডেলের না অ্যাকাউন্টের তা ঠিক করে দিন' })
 const getP = (id: number) => db.prepare('SELECT * FROM providers WHERE id = ?').get(id) as unknown as PRow | undefined
 
+/** The key is write-only: the admin sees only that one is set and its last 4 characters (none of a short key). */
+export function keyHint(enc: string): string {
+  if (!enc) return ''
+  let k = ''
+  try { k = decrypt(enc) } catch { return '(?)' }
+  return k.length >= 16 ? `••••${k.slice(-4)}` : '••••'
+}
 admin.get('/providers', (_req, res) => {
-  res.json((db.prepare('SELECT * FROM providers ORDER BY is_default DESC, priority, id').all() as unknown as PRow[]).map(toInfo))
+  res.set('Cache-Control', 'no-store').json((db.prepare('SELECT * FROM providers ORDER BY is_default DESC, priority, id').all() as unknown as PRow[]).map((r) => ({ ...toInfo(r), keyHint: keyHint(r.api_key_enc) })))
 })
 
-admin.post('/providers', (req, res) => {
+admin.post('/providers', requireStepUp, (req, res) => {
   const b = req.body ?? {}
   if (!b.name || !b.model || !['anthropic', 'openai', 'gemini', 'custom'].includes(b.kind)) return fail(res, 'invalid')
   if (b.kind === 'custom' && !b.baseUrl) return fail(res, 'base_url')
-  if (b.baseUrl && !/^https?:\/\//i.test(String(b.baseUrl))) return fail(res, 'base_url')
-  const lim = gateLimits(b, { max_parallel: 4, rpm: 0 }); if (!lim) return badLimits(res)
+  { const why = baseUrlProblem(String(b.baseUrl ?? '')); if (why) return void res.status(400).json({ error: 'base_url', message: why }) }
+  const lim = gateLimits(b, { max_parallel: 4, rpm: 0, rpd: 0, limit_scope: 'model' }); if (!lim) return badLimits(res)
   const first = (db.prepare('SELECT COUNT(*) n FROM providers').get() as { n: number }).n === 0
-  const r = db.prepare('INSERT INTO providers(name, kind, base_url, api_key_enc, model, vision, enabled, is_default, created_at, tier, category, priority, max_parallel, rpm) VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, (SELECT COALESCE(MAX(priority), 0) + 1 FROM providers), ?, ?)')
-    .run(String(b.name).slice(0, 80), b.kind, String(b.baseUrl ?? '').slice(0, 300), encrypt(String(b.apiKey ?? '')), String(b.model).slice(0, 120), b.vision === false ? 0 : 1, first ? 1 : 0, now(), tierOf(b.tier), catOf(b.category), lim.maxParallel, lim.rpm)
-  res.json({ id: Number(r.lastInsertRowid) })
+  const r = db.prepare('INSERT INTO providers(name, kind, base_url, api_key_enc, model, vision, enabled, is_default, created_at, tier, category, priority, max_parallel, rpm, rpd, limit_scope) VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, (SELECT COALESCE(MAX(priority), 0) + 1 FROM providers), ?, ?, ?, ?)')
+    .run(String(b.name).slice(0, 80), b.kind, String(b.baseUrl ?? '').slice(0, 300), encrypt(String(b.apiKey ?? '')), String(b.model).slice(0, 120), b.vision === false ? 0 : 1, first ? 1 : 0, now(), tierOf(b.tier), catOf(b.category), lim.maxParallel, lim.rpm, lim.rpd, lim.limitScope)
+  const pid = Number(r.lastInsertRowid)
+  audit(req, 'provider_create', pid, { name: String(b.name).slice(0, 80), kind: b.kind, model: String(b.model).slice(0, 120), baseUrl: String(b.baseUrl ?? ''), apiKey: !!b.apiKey })
+  if (b.apiKey) keyAlert(req, 'added', String(b.name).slice(0, 80))
+  res.json({ id: pid })
 })
 
 admin.put('/providers/:id', (req, res) => {
   const p = getP(Number(req.params.id)); if (!p) return fail(res, 'not_found', 404)
   const b = req.body ?? {}
-  if (b.baseUrl && !/^https?:\/\//i.test(String(b.baseUrl))) return fail(res, 'base_url')
+  if (b.baseUrl !== undefined && String(b.baseUrl) !== p.base_url) { const why = baseUrlProblem(String(b.baseUrl)); if (why) return void res.status(400).json({ error: 'base_url', message: why }) }
   // a saved key goes only to its own address: moving it to a new address needs the key typed again
   if (b.baseUrl !== undefined && String(b.baseUrl) !== p.base_url && !b.apiKey && p.api_key_enc) return void res.status(400).json({ error: 'invalid', message: 'নতুন ঠিকানার জন্য API key আবার দিন' })
+  // a new key, address or model needs a fresh 2FA code; switching on/off, order and limits do not
+  const keyChange = !!b.apiKey || (b.baseUrl !== undefined && String(b.baseUrl) !== p.base_url) || (b.model !== undefined && String(b.model) !== p.model)
+  if (keyChange && !stepUpOk(req, res)) return
   const lim = gateLimits(b, p); if (!lim) return badLimits(res)
-  db.prepare('UPDATE providers SET tier = ?, category = ?, max_parallel = ?, rpm = ? WHERE id = ?').run(tierOf(b.tier, p.tier), catOf(b.category, p.category), lim.maxParallel, lim.rpm, p.id)
+  db.prepare('UPDATE providers SET tier = ?, category = ?, max_parallel = ?, rpm = ?, rpd = ?, limit_scope = ? WHERE id = ?').run(tierOf(b.tier, p.tier), catOf(b.category, p.category), lim.maxParallel, lim.rpm, lim.rpd, lim.limitScope, p.id)
   db.prepare('UPDATE providers SET name = ?, base_url = ?, model = ?, vision = ?, enabled = ?, api_key_enc = ? WHERE id = ?')
     .run(String(b.name ?? p.name).slice(0, 80), String(b.baseUrl ?? p.base_url).slice(0, 300), String(b.model ?? p.model).slice(0, 120), b.vision === undefined ? p.vision : b.vision ? 1 : 0, b.enabled === undefined ? p.enabled : b.enabled ? 1 : 0,
       b.apiKey ? encrypt(String(b.apiKey)) : p.api_key_enc, p.id)
@@ -150,7 +275,21 @@ admin.put('/providers/:id', (req, res) => {
     db.prepare('UPDATE providers SET is_default = 0').run()
     db.prepare('UPDATE providers SET is_default = 1, enabled = 1 WHERE id = ?').run(p.id)
   }
+  const changed: Record<string, unknown> = {}
+  for (const [k, col] of [['name', 'name'], ['baseUrl', 'base_url'], ['model', 'model']] as const)
+    if (b[k] !== undefined && String(b[k]) !== String(p[col])) changed[k] = { from: p[col], to: String(b[k]) }
+  if (b.enabled !== undefined && !!b.enabled !== !!p.enabled) changed.enabled = !!b.enabled
+  if (b.isDefault) changed.isDefault = true
+  if (lim.maxParallel !== p.max_parallel || lim.rpm !== p.rpm || lim.rpd !== p.rpd || lim.limitScope !== p.limit_scope) changed.limits = lim
+  if (b.apiKey) changed.apiKey = true
+  if (Object.keys(changed).length) audit(req, b.apiKey ? 'provider_key_change' : 'provider_update', p.id, changed)
+  if (b.apiKey) keyAlert(req, 'changed', p.name)
   res.json({ ok: true })
+})
+
+/** Each model's line right now: calls running and waiting, calls in the last minute and 24 hours, limits, and why it is skipped. */
+admin.get('/ai/live', (_req, res) => {
+  res.set('Cache-Control', 'no-store').json(aiLive())
 })
 
 /** Set the failover order: ids in the order they should be tried. */
@@ -158,13 +297,25 @@ admin.post('/providers/order', (req, res) => {
   const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(Number) : []
   const up = db.prepare('UPDATE providers SET priority = ? WHERE id = ?')
   ids.forEach((id: number, i: number) => up.run(i + 1, id))
+  audit(req, 'provider_order', '', { ids: ids.slice(0, 20) })
   res.json({ ok: true })
 })
 
-admin.delete('/providers/:id', (req, res) => {
+admin.delete('/providers/:id', requireStepUp, (req, res) => {
+  const p = getP(Number(req.params.id))
   db.prepare('DELETE FROM providers WHERE id = ?').run(Number(req.params.id))
+  if (p) { audit(req, 'provider_delete', p.id, { name: p.name, model: p.model }); if (p.api_key_enc) keyAlert(req, 'deleted', p.name) }
   res.json({ ok: true })
 })
+
+/** Any AI key added, changed or removed: every admin hears of it at once by email. */
+function keyAlert(req: import('express').Request, what: 'added' | 'changed' | 'deleted', name: string) {
+  const bn = { added: 'যোগ করা হয়েছে', changed: 'বদলানো হয়েছে', deleted: 'মুছে ফেলা হয়েছে' }[what]
+  alertAdmins(`AI key ${what} · AI key ${bn}`, [
+    `The API key of AI model "${name}" was ${what} by admin "${req.user!.username}" from ${req.ip ?? '?'} at ${new Date().toISOString()}.`,
+    `AI মডেল "${name}"-এর API key ${bn} — অ্যাডমিন "${req.user!.username}", ঠিকানা ${req.ip ?? '?'}।`,
+  ])
+}
 
 /** List models. Works for a saved provider (id) or a new one being filled in (kind/baseUrl/apiKey). */
 admin.post('/providers/models', async (req, res) => {
@@ -174,7 +325,7 @@ admin.post('/providers/models', async (req, res) => {
     // a saved key goes only to its own saved address; a new address needs the key typed again
     const baseUrl = String(b.baseUrl ?? p?.base_url ?? '')
     if (p && !b.apiKey && baseUrl !== p.base_url) return void res.status(400).json({ error: 'invalid', message: 'নতুন ঠিকানার জন্য API key আবার দিন' })
-    if (baseUrl && !/^https?:\/\//i.test(baseUrl)) return void res.status(400).json({ error: 'invalid', message: 'ঠিকানা http:// বা https:// দিয়ে শুরু হবে' })
+    { const why = baseUrlProblem(baseUrl); if (why) return void res.status(400).json({ error: 'invalid', message: why }) }
     const models = await listModels({
       kind: p?.kind ?? b.kind, baseUrl,
       apiKey: b.apiKey || (p ? decrypt(p.api_key_enc) : ''), model: '',
@@ -297,6 +448,7 @@ admin.post('/memory/import', (req, res) => {
     for (const c of d.corrections ?? []) if (!hasCorr.get(c.before, c.after)) r3.run(c.before, c.after, c.subject ?? '', c.type, c.note ?? '', t)
     db.exec('COMMIT')
   } catch { db.exec('ROLLBACK'); return fail(res, 'invalid_file') }
+  audit(req, 'memory_import', '', { replace: !!d.replace, rules: (d.rules ?? []).length, examples: (d.examples ?? []).length, corrections: (d.corrections ?? []).length })
   res.json({ ok: true })
 })
 
@@ -424,8 +576,26 @@ admin.get('/usage', (_req, res) => {
     FROM ai_usage a LEFT JOIN users u ON u.id = a.user_id LEFT JOIN providers p ON p.id = a.provider_id ORDER BY a.id DESC LIMIT 300`).all())
 })
 
+// the only settings that may change without a fresh 2FA code: everything else is money, mail or payment
+const PLAIN_SETTINGS = new Set(['autoLearn', 'defaultAiLimit'])
 admin.put('/settings', (req, res) => {
   const b = req.body ?? {}
+  if (Object.keys(b).some((k) => !PLAIN_SETTINGS.has(k)) && !stepUpOk(req, res)) return
+  // credit and share-reward numbers are checked first, so a bad one saves nothing
+  const bad = creditSettingsError(b)
+  if (bad) return void res.status(400).json({ error: 'invalid', message: bad })
+  // the site's address goes into reset links: a plain https:// address (http only for a test on this computer)
+  if (b.site_url !== undefined && String(b.site_url).trim() && !/^https:\/\/[a-z0-9.-]+(:\d{1,5})?\/?$/i.test(String(b.site_url).trim()) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?\/?$/i.test(String(b.site_url).trim()))
+    return void res.status(400).json({ error: 'invalid', message: 'ওয়েবসাইটের ঠিকানা https:// দিয়ে দিন, যেমন https://questionlens.com' })
+  // all AI calls of the whole site in one day (0 = no cap): a guard on what the paid keys can cost
+  const cap = b.ai_daily_call_cap === undefined ? undefined : Number(asciiDigits(String(b.ai_daily_call_cap)).trim())
+  if (cap !== undefined && (!Number.isInteger(cap) || cap < 0 || cap > SPEND_CAP_MAX))
+    return void res.status(400).json({ error: 'invalid', message: `সারা সাইটের দৈনিক AI কলের সীমা ০ থেকে ${SPEND_CAP_MAX} এর মধ্যে পূর্ণ সংখ্যা দিন (০ = সীমা নেই)` })
+  // every check above passed: only now is anything written (a refused form changes nothing, the 2FA rule included)
+  if (cap !== undefined) setSetting('ai_daily_call_cap', String(cap))
+  if (b.requireAdmin2fa !== undefined) setSetting('require_admin_2fa', b.requireAdmin2fa ? '1' : '0')
+  const what = Object.keys(b)
+  audit(req, what.some((k) => k.startsWith('mail_')) ? 'mail_settings' : what.some((k) => k.startsWith('pay_')) ? 'payment_settings' : 'settings_change', '', b)
   if (b.autoLearn !== undefined) setSetting('auto_learn', b.autoLearn ? '1' : '0')
   if (b.defaultAiLimit !== undefined) setSetting('default_ai_limit', String(Math.max(0, Number(b.defaultAiLimit) || 0)))
   // sign-up, free plan and payment settings
@@ -437,6 +607,8 @@ admin.put('/settings', (req, res) => {
   // credits by the taka: AI uses for each taka (0.01 to 100), and the least a teacher may pay for their own amount
   if (b.credit_rate !== undefined) { const r = Number(asciiDigits(b.credit_rate).trim()); if (r > 0) setSetting('credit_rate', String(Math.min(100, Math.round(r * 100) / 100) || 0.01)) }
   if (b.credit_min_taka !== undefined) setSetting('credit_min_taka', String(Math.min(CUSTOM_MAX_TAKA, Math.max(1, Math.floor(Number(asciiDigits(b.credit_min_taka).replace(/[^0-9]/g, ''))) || 1))))
+  // share reward: AI uses whose questions are shared for 1 credit (0 = off)
+  if (b.share_runs_per_credit !== undefined) setSetting('share_runs_per_credit', String(Math.floor(Number(asciiDigits(b.share_runs_per_credit).trim()))))
   for (const m of PLAN_MONTHS) if (b[`price_${m}`] !== undefined) setSetting(`price_${m}`, asciiDigits(b[`price_${m}`]).replace(/[^0-9]/g, '').slice(0, 7))
   for (const k of ['pay_bkash', 'pay_nagad', 'pay_upay', 'pay_note', 'site_url', 'mail_from'] as const)
     if (b[k] !== undefined) setSetting(k, String(b[k]).trim().slice(0, k === 'pay_note' ? 500 : 120))
@@ -458,9 +630,10 @@ admin.get('/plan-settings', (_req, res) => {
     signupOpen: g('signup_open', '1') !== '0',
     free_ai_per_day: g('free_ai_per_day', '3'), free_images_per_day: g('free_images_per_day', '5'), free_papers: g('free_papers', '1'),
     ...Object.fromEntries(PLAN_MONTHS.map((m) => [`price_${m}`, g(`price_${m}`)])),
-    packages: packages(), credit_packs: creditPacks(), credit_rate: String(creditRate()), credit_min_taka: String(creditMinTaka()),
+    packages: packages(), credit_packs: creditPacks(), credit_rate: String(creditRate()), credit_min_taka: String(creditMinTaka()), share_runs_per_credit: String(shareRunsPerCredit()),
     pay_bkash: g('pay_bkash'), pay_nagad: g('pay_nagad'), pay_upay: g('pay_upay'), pay_note: g('pay_note'),
     site_url: g('site_url'), mail_from: g('mail_from'), mail_user: g('mail_user'), mailPassSet: !!getSetting('mail_pass'), mailReady: mailReady(),
+    ai_daily_call_cap: String(spendState().cap),
   })
 })
 
@@ -472,7 +645,9 @@ admin.post('/mail-test', async (req, res) => {
     res.json({ ok: true })
   } catch (e) {
     // Gmail's own reason (wrong app password, 2-step off…) helps the admin fix it; no secret is in it
-    res.status(400).json({ error: 'mail_failed', message: `ইমেইল পাঠানো যায়নি: ${(e as Error).message}`.slice(0, 300) })
+    let pass = ''
+    try { pass = decrypt(getSetting('mail_pass') ?? '') } catch { /* nothing to hide */ }
+    res.status(400).json({ error: 'mail_failed', message: redactSecrets(`ইমেইল পাঠানো যায়নি: ${(e as Error).message}`, pass).slice(0, 300) })
   }
 })
 
@@ -481,7 +656,7 @@ admin.get('/subscriptions', (_req, res) => {
   res.json(db.prepare(`SELECT s.*, COALESCE(u.name, '') user_name, COALESCE(u.username, s.username) username, COALESCE(u.phone, '') user_phone, u.plan_kind, u.plan_until FROM subscriptions s LEFT JOIN users u ON u.id = s.user_id
     ORDER BY (s.status = 'pending') DESC, s.id DESC LIMIT 300`).all())
 })
-admin.post('/subscriptions/:id', (req, res) => {
+admin.post('/subscriptions/:id', requireStepUp, (req, res) => {
   const id = Number(req.params.id), action = String(req.body?.action ?? '')
   const row = db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(id) as { user_id: number | null; kind: string; item: string; credits: number; months: number; status: string } | undefined
   if (!row) return fail(res, 'not_found', 404)
@@ -500,7 +675,17 @@ admin.post('/subscriptions/:id', (req, res) => {
     }
     db.exec('COMMIT')
   } catch (e) { db.exec('ROLLBACK'); throw e }
+  audit(req, action === 'approve' ? 'payment_approve' : 'payment_reject', id, { userId: row.user_id, kind: row.kind, item: row.item, months: row.months, credits: row.credits })
   // the teacher gets a thank-you notice on the site and by email; it never holds up or fails the approval
   if (action === 'approve') greetApproved(id)
   res.json({ ok: true })
 })
+
+// ---------- audit log: what admins did (latest 200, or one kind of action) ----------
+admin.get('/audit', (req, res) => {
+  const action = String(req.query.action ?? '').slice(0, 60)
+  res.set('Cache-Control', 'no-store').json({ rows: listAudit(action, 200), actions: auditActions() })
+})
+
+/** Today's AI calls on the whole site against the admin's daily cap. */
+admin.get('/spend', (_req, res) => { res.set('Cache-Control', 'no-store').json(spendState()) })

@@ -2,8 +2,9 @@ import express from 'express'
 import { existsSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
-import { seedDefaults } from './db.ts'
-import { loadUser, housekeeping } from './auth.ts'
+import { seedDefaults, getSetting } from './db.ts'
+import { loadUser, housekeeping, isSecure } from './auth.ts'
+import { csrfOk, rateLimit, trustProxySetting, listenHost } from './httpguard.ts'
 import { core } from './routes/core.ts'
 import { account } from './routes/account.ts'
 import { ai } from './routes/ai.ts'
@@ -17,8 +18,11 @@ seedDefaults()
 
 const app = express()
 app.disable('x-powered-by')
-// QL_TRUST_PROXY = how many proxies stand in front (1 for nginx, 2 for Cloudflare + nginx). Unset = none.
-if (process.env.QL_TRUST_PROXY) app.set('trust proxy', Number(process.env.QL_TRUST_PROXY) || 1)
+// QL_TRUST_PROXY = how many proxies stand in front (1 for Caddy/nginx, 2 for Cloudflare + Caddy), or addresses
+// such as "loopback". Unset = none: then X-Forwarded-For is ignored and nobody can pick their own address.
+const trust = trustProxySetting(process.env.QL_TRUST_PROXY)
+if (trust !== false) app.set('trust proxy', trust)
+const PRODUCTION = process.env.NODE_ENV === 'production'
 // behind a proxy without QL_TRUST_PROXY every visitor looks like the proxy, so limits would hit everyone at once: say so once
 let proxyWarned = !!process.env.QL_TRUST_PROXY
 app.use((req, _res, next) => {
@@ -38,25 +42,36 @@ const CSP = [
 ].join('; ')
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff')
-  res.setHeader('Referrer-Policy', 'same-origin')
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
   res.setHeader('X-Frame-Options', 'SAMEORIGIN')
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(), payment=()')
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin')
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
+  res.setHeader('X-Permitted-Cross-Domain-Policies', 'none')
   if (!req.path.startsWith('/api/export/page/')) res.setHeader('Content-Security-Policy', CSP)
-  if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+  if (isSecure(req)) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
   next()
 })
-// Same-origin check for state-changing API calls (CSRF guard alongside SameSite cookies).
+// Same-origin check for state-changing API calls (CSRF guard alongside SameSite cookies): Origin, else Referer,
+// must be this site; in production a POST/PUT/PATCH/DELETE with neither is refused.
 app.use('/api', (req, res, next) => {
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    const origin = req.headers.origin
-    let host = ''
-    try { host = origin ? new URL(origin).host : '' } catch { host = '?' }
-    if (origin && host !== req.headers.host) return void res.status(403).json({ error: 'origin' })
-  }
+  const ok = csrfOk({ method: req.method, origin: req.headers.origin, referer: req.headers.referer, host: req.headers.host, secFetchSite: String(req.headers['sec-fetch-site'] ?? ''),
+    siteUrl: getSetting('site_url') || process.env.QL_SITE_URL, production: PRODUCTION })
+  if (!ok) return void res.status(403).json({ error: 'origin' })
   next()
 })
 app.use('/api', loadUser)
+// Request limits per address and per account on the doors people could hammer (login, codes, mail, PDFs, pictures).
+// AI runs have their own limits in routes/ai.ts; sign-up and password reset in routes/account.ts.
+const MIN = 60_000
+app.post('/api/login', rateLimit('login', { ip: [100, 15 * MIN] }))
+app.post('/api/login/2fa', rateLimit('login2fa', { ip: [20, 15 * MIN] }))
+app.post('/api/password/forgot', rateLimit('forgot', { ip: [20, 60 * MIN] }))
+app.post('/api/me/email/verify', rateLimit('emailcode', { ip: [60, 60 * MIN], user: [20, 60 * MIN] }))
+app.post('/api/feedback', rateLimit('feedback', { ip: [30, 60 * MIN], user: [10, 60 * MIN] }))
+app.post('/api/export/pdf', rateLimit('pdf', { ip: [120, 10 * MIN], user: [30, 10 * MIN] }))
+app.use('/api/images', rateLimit('images', { ip: [600, MIN], user: [200, MIN], methods: ['GET'] }))
+app.use('/api/admin/2fa', rateLimit('admin2fa', { ip: [30, 15 * MIN], user: [30, 15 * MIN] }))
 // A new teacher confirms their email first: until then only signing in/out and the code step work.
 const BEFORE_CHECK = /^\/api\/(setup|me|login|logout|signup|taxonomy|password\/(forgot|reset)|me\/email\/(send|verify))$/
 app.use('/api', (req, res, next) => {
@@ -104,6 +119,17 @@ housekeeping()
 process.on('unhandledRejection', (e) => console.error('unhandled rejection:', e))
 // backlog: room for many visitors arriving in the same instant (the default 511 refused some at 1000 at once).
 // keepAlive above a proxy's own idle timeout (nginx 60 s) so the proxy never reuses a socket we just closed.
-const server = app.listen({ port, backlog: 4096 }, () => console.log(`QuestionLens server: http://localhost:${port}`))
+// behind a trusted proxy in production the app listens on 127.0.0.1 only (QL_HOST to change): see listenHost
+const host = listenHost(process.env, trust)
+const server = app.listen({ port, host, backlog: 4096 }, () => console.log(`QuestionLens server: http://${host ?? 'localhost'}:${port}`))
+if (PRODUCTION) {
+  if (!(getSetting('site_url') || process.env.QL_SITE_URL)) console.warn('Production without QL_SITE_URL (or the site address in admin settings): password-reset emails are not sent.')
+  if (process.env.QL_HTTPS !== '1' && trust === false) console.warn('Production without QL_HTTPS=1 or QL_TRUST_PROXY: cookies are not marked Secure and HSTS is not sent.')
+  if (process.env.QL_ALLOW_LOCAL_AI === '1') console.warn('QL_ALLOW_LOCAL_AI=1 in production: AI addresses on 127.0.0.1 are allowed. Remove it on a live server.')
+}
+// Slow-client limits: headers within 66 s, the whole request body within 5 minutes (a 60 MB upload on a slow line).
+// Answers may take longer (an AI run streams for minutes, with a blank line every 20 s), so no socket timeout.
 server.keepAliveTimeout = 65_000
 server.headersTimeout = 66_000
+server.requestTimeout = 300_000
+server.timeout = 0
